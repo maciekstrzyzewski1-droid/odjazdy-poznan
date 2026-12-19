@@ -1,68 +1,17 @@
 // Odjazdy Poznań – interfejs. Dane: ZTM Poznań (GTFS + GTFS-RT). Aplikacja nieoficjalna.
-import {
-  Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
-  pruneTransfers, routeCmp, RT_MAX_ABS_DELAY,
-} from './engine.js';
+import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
+  pruneTransfers, routeCmp, RT_MAX_ABS_DELAY } from './engine.js';
+import { esc, uid, fmtDist, postOf, isTram, badge } from './util.js';
+import { DEFAULT_SETTINGS, normalizeState } from './state.js';
+import { rowKey, rowHtml } from './rows.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
 const POZNAN = [52.4064, 16.9252];
-const DEFAULT_SETTINGS = {
-  speed: 80,        // m/min (ok. 4,8 km/h)
-  detour: 1.3,      // ile dłuższa od linii prostej jest realna droga piesza
-  window: 90,       // ile minut naprzód
-  radius: 400,      // domyślny promień
-  rt: true,         // dane na żywo
-  rtUrl: '',        // nadpisanie adresu pośrednika
-  theme: 'auto',
-  hideWorse: false,
-  xfer: true,       // połączenia z jedną przesiadką (gdy wyraźnie szybsze)
-  xferMin: 2,       // minimalny czas na przesiadkę (min)
-  gpsOk: false,     // użytkownik zobaczył wyjaśnienie i zgodził się na lokalizację
-};
 
 // ======================================================================
 // Stan użytkownika (localStorage – tylko na tym urządzeniu)
 // ======================================================================
-const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
-const isStr = (x) => typeof x === 'string' && x.length > 0 && x.length < 200;
-function validEp(ep) {
-  if (!ep || typeof ep !== 'object') return false;
-  if (ep.type === 'gps') return true;
-  if (ep.type === 'place') return isStr(ep.id);
-  if (ep.type === 'stop') return isStr(ep.name);
-  return false;
-}
-function normalizeState(s) {
-  s = s && typeof s === 'object' ? s : {};
-  const places = (Array.isArray(s.places) ? s.places : []).filter((p) => p && isStr(p.id) && isStr(p.name)
-    && isNum(p.lat) && isNum(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180)
-    .map((p) => ({ id: p.id, name: p.name.slice(0, 60), lat: p.lat, lon: p.lon }));
-  const sections = (Array.isArray(s.sections) ? s.sections : []).filter((x) => x && isStr(x.id) && isStr(x.name) && validEp(x.from)
-    && (x.to == null || validEp(x.to)))
-    .map((x) => ({
-      id: x.id, name: x.name.slice(0, 60), from: x.from, to: x.to || null,
-      rFrom: clamp(+x.rFrom || 400, 50, 2000), rTo: clamp(+x.rTo || 400, 50, 2000),
-      tram: x.tram !== false, bus: x.bus !== false,
-      hidden: Array.isArray(x.hidden) ? x.hidden.filter((h) => typeof h === 'string').slice(0, 100) : [],
-      sort: x.sort === 'arr' ? 'arr' : 'dep',
-    }));
-  const settings = { ...DEFAULT_SETTINGS };
-  const src = s.settings && typeof s.settings === 'object' ? s.settings : {};
-  for (const k of Object.keys(DEFAULT_SETTINGS)) if (typeof src[k] === typeof DEFAULT_SETTINGS[k]) settings[k] = src[k];
-  settings.speed = clamp(settings.speed, 40, 140);
-  settings.detour = clamp(settings.detour, 1, 2);
-  settings.window = clamp(settings.window, 30, 360);
-  settings.radius = clamp(settings.radius, 100, 2000);
-  settings.xferMin = clamp(settings.xferMin, 0, 10);
-  if (!['auto', 'dark', 'light'].includes(settings.theme)) settings.theme = 'auto';
-  return {
-    places, sections, settings,
-    recent: (Array.isArray(s.recent) ? s.recent : []).filter((x) => isStr(x)).slice(0, 8),
-    nearby: s.nearby && typeof s.nearby === 'object' ? { src: isStr(s.nearby.src) ? s.nearby.src : 'gps', r: clamp(+s.nearby.r || 400, 100, 2000) } : { src: 'gps', r: 400 },
-  };
-}
-function clamp(x, a, b) { x = +x; if (!Number.isFinite(x)) return a; return Math.min(b, Math.max(a, x)); }
 function loadState() {
   try { return normalizeState(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { return normalizeState(null); }
 }
@@ -75,21 +24,8 @@ function save() {
 // Narzędzia
 // ======================================================================
 const $ = (sel, root = document) => root.querySelector(sel);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-const fmtDist = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
 const walkSecFor = (dist) => Math.round((dist * S.settings.detour) / S.settings.speed * 60);
 const fmtYmd = (y) => `${y.slice(6, 8)}.${y.slice(4, 6)}.${y.slice(0, 4)}`;
-const postOf = (code) => { const m = /(\d{1,3})$/.exec(code || ''); return m ? m[1] : (code || ''); };
-function kindOf(route) {
-  if (route.type === 0 || (route.type >= 900 && route.type < 1000)) return 'tram';
-  if (/^2\d\d$/.test(route.short)) return 'night';
-  const n = parseInt(route.short, 10);
-  if (!/^\d+$/.test(route.short) || n >= 300) return 'sub';
-  return 'bus';
-}
-const isTram = (route) => kindOf(route) === 'tram';
-const badge = (route, sm = false) => `<span class="badge ${kindOf(route)}${sm ? ' sm' : ''}" title="${esc(route.agency)}">${esc(route.short)}</span>`;
 
 let toastTimer = null;
 function toast(msg) {
@@ -354,127 +290,9 @@ function runQuery(q, now, windowMin) {
 }
 
 // ======================================================================
-// Szablony wierszy
-// ======================================================================
-const expanded = new Set();
-function minsHtml(ms, now) {
-  const diff = ms - now;
-  if (diff < 45000) return '<div class="mins now">teraz</div>';
-  const m = Math.round(diff / 60000);
-  if (m < 60) return `<div class="mins">${m}<small>min</small></div>`;
-  return `<div class="mins">${fmtHM(ms)}</div>`;
-}
-function delayHtml(r) {
-  if (!r.live) return '';
-  const m = Math.round(r.delay / 60);
-  if (m === 0) return '<span class="delay ok" title="na czas wg danych na żywo">●</span>';
-  return m > 0 ? `<span class="delay late">+${m}</span>` : `<span class="delay early">${m}</span>`;
-}
-function leaveHtml(r, now) {
-  if (!r.walk) return '';
-  const d = r.leave - now;
-  if (d >= 60000) return `<div class="leave">wyjdź za ${Math.floor(d / 60000)} min</div>`;
-  if (d >= 0) return '<div class="leave go">wyjdź teraz</div>';
-  if (d >= -90000) return '<div class="leave run">biegiem!</div>';
-  return '<div class="leave no">nie zdążysz pieszo</div>';
-}
-function rowHtml(r, now, { compact = false } = {}) {
-  const inf = TT.tripInfo(r.k);
-  const st = TT.stops[r.stop];
-  const key = `${r.k}|${r.D}|${r.pos}${r.leg2 ? `|x${r.leg2.k}` : ''}`;
-  const open = !compact && expanded.has(key);
-  const miss = r.walk && r.leave < now - 90000;
-  const nz = TT.pickup(r.p, r.pos) === 3;
-  const tags = [];
-  if (r.best) tags.push('<span class="tag best">najszybciej</span>');
-  if (r.worse && !r.best) tags.push('<span class="tag worse">wolniej</span>');
-  const depot = inf.notes.find((n) => /zjazd|zajezdni/i.test(n.text));
-  if (depot) tags.push('<span class="tag note">do zajezdni</span>');
-  if (r.leg2) tags.push(r.xfer.risky ? '<span class="tag note">przesiadka zagrożona</span>' : '<span class="tag worse">przesiadka</span>');
-  if (r.atStop) tags.push('<span class="tag best">na przystanku</span>');
-  const timeLine = r.live && fmtHM(r.dep) !== fmtHM(r.pDep)
-    ? `<s>${fmtHM(r.dep)}</s>${fmtHM(r.pDep)}${delayHtml(r)}`
-    : `${fmtHM(r.pDep)}${r.live ? delayHtml(r) : ''}`;
-  let l2 = `z <b>${esc(st.name)}</b><span class="post" title="słupek ${esc(st.code)}">${esc(postOf(st.code))}</span>`;
-  if (r.dist) l2 += ` · ${fmtDist(r.dist)} (${Math.max(1, Math.round(r.walk / 60))}′)`;
-  if (nz) l2 += ' · <abbr title="przystanek na żądanie – daj znak kierowcy">nż</abbr>';
-  let l3 = '';
-  if (r.leg2) {
-    const xs = TT.stops[r.xfer.stop], ys = TT.stops[r.leg2.stop];
-    const r2 = TT.routes[TT.tR[r.leg2.k]];
-    const wait = Math.max(0, Math.round((r.leg2.pDep - r.xfer.pArr) / 60000));
-    l3 += `<div class="l3">przesiadka: <b>${esc(xs.name)}</b> ${fmtHM(r.xfer.pArr)}${ys.name !== xs.name ? ` → pieszo ${fmtDist(r.xfer.dist)} do <b>${esc(ys.name)}</b>` : ''} → ${badge(r2, true)} ${fmtHM(r.leg2.pDep)}${r.leg2.live ? delayHtml(r.leg2) : ''} (${wait} min)</div>`;
-  }
-  if (r.arrStop != null) {
-    const as = TT.stops[r.arrStop];
-    const ride = Math.round((r.pArr - r.pDep) / 60000);
-    l3 += `<div class="l3">→ <b>${esc(as.name)}</b> ${fmtHM(r.pArr)} · ${ride} min ${r.leg2 ? 'w drodze' : 'jazdy'}`
-      + (r.arrWalk ? ` · na miejscu <b>${fmtHM(r.door)}</b>` : '') + '</div>';
-    if (r.worse && !r.best && !compact) {
-      const ai = TT.tripInfo(r.worse.k);
-      l3 += `<div class="l3">lepiej: ${esc(ai.route.short)} o ${fmtHM(r.worse.pDep)} – na miejscu ${fmtHM(r.worse.door)}</div>`;
-    }
-  }
-  const badges = r.leg2
-    ? `<div class="badges">${badge(inf.route)}<span class="via" aria-label="przesiadka">↓</span>${badge(TT.routes[TT.tR[r.leg2.k]], true)}</div>`
-    : badge(inf.route);
-  return `<li class="row${miss ? ' miss' : ''}${(r.worse && !r.best) ? ' dim' : ''}" data-act="toggle" data-key="${key}">
-    ${badges}
-    <div class="main">
-      <div class="l1"><span class="hs">${esc(inf.headsign)}</span>${tags.join('')}</div>
-      <div class="l2">${l2}</div>${l3}
-    </div>
-    <div class="when">${minsHtml(r.pDep, now)}<div class="hm">${timeLine}</div>${leaveHtml(r, now)}</div>
-    ${open ? detailHtml(r, inf) : ''}
-  </li>`;
-}
-function vehPosOf(r) {
-  if (!r.live || !RT.data) return -1;
-  const upd = RT.data.byTrip.get(r.k);
-  return upd ? TT.seqToPos(r.k, upd.seq) : -1;
-}
-function stopListHtml(k, D, from, to, delayMs, vehPos) {
-  const stops = TT.tripStops(k, D);
-  const items = [];
-  for (let j = from; j <= to; j++) {
-    const s = stops[j];
-    const t = (j === from ? s.dep : s.arr) + (j >= vehPos ? delayMs : 0);
-    const cls = [j === from || j === to ? 'on' : '', j === vehPos ? 'veh' : ''].join(' ').trim();
-    items.push(`<li class="${cls}"><span>${esc(s.stop.name)} <span class="post">${esc(postOf(s.stop.code))}</span>${s.pickup === 3 ? ' <abbr title="na żądanie">nż</abbr>' : ''}</span><span class="hm">${fmtHM(t)}</span></li>`);
-  }
-  return `<ol>${items.join('')}</ol>`;
-}
-function detailHtml(r, inf) {
-  const stops = TT.tripStops(r.k, r.D);
-  const end = r.leg2 ? r.xfer.pos : r.arrPos != null ? r.arrPos : stops.length - 1;
-  const d = r.live ? r.delay * 1000 : 0;
-  const vehPos = vehPosOf(r);
-  const meta = [];
-  meta.push(`${esc(inf.route.agency || 'Przewoźnik')} · linia ${esc(inf.route.short)} → ${esc(inf.headsign)}`);
-  if (r.live) {
-    const upd = RT.data?.byTrip.get(r.k);
-    const away = vehPos >= 0 && vehPos <= r.pos ? r.pos - vehPos : -1;
-    const awayTxt = away === 0 ? ' · dojeżdża do Twojego przystanku' : away > 0 ? ` · ${away} ${away === 1 ? 'przystanek' : away < 5 ? 'przystanki' : 'przystanków'} przed Tobą` : '';
-    meta.push(`<span class="live-dot"></span>na żywo${r.near ? ` · zbliża się do: ${esc(r.near)}` : ''}${awayTxt}${upd?.label ? ` · pojazd ${esc(upd.label)}` : ''}`);
-    if (r.atStop) meta.push('GPS: pojazd stoi przy Twoim przystanku');
-    else if (r.vpDist != null) meta.push(`GPS: pojazd ok. ${fmtDist(r.vpDist)} od Twojego przystanku (w linii prostej)`);
-  } else meta.push('wg rozkładu (brak danych na żywo dla tego kursu)');
-  if (inf.wheelchair) meta.push('♿ pojazd przystosowany');
-  for (const n of inf.notes) meta.push(`<b>${esc(n.code)}</b> – ${esc(n.text)}`);
-  let html = `<div class="meta">${meta.join('<br>')}</div>${stopListHtml(r.k, r.D, r.pos, end, d, vehPos)}`;
-  if (r.leg2) {
-    const l2 = r.leg2, i2 = TT.tripInfo(l2.k);
-    const wait = Math.max(0, Math.round((l2.pDep - r.xfer.pArr) / 60000));
-    const walkTxt = l2.stop !== r.xfer.stop ? `przejdź ${fmtDist(r.xfer.dist)} (ok. ${Math.max(1, Math.round(r.xfer.walk / 60))} min) na ${esc(TT.stops[l2.stop].name)} ${esc(postOf(TT.stops[l2.stop].code))}, ` : '';
-    html += `<div class="meta more">⇄ Przesiadka: ${walkTxt}czekasz ok. ${wait} min${r.xfer.risky ? ' – <b>przy obecnym opóźnieniu możesz nie zdążyć</b>' : ''}<br>${esc(i2.route.agency || '')} · linia ${esc(i2.route.short)} → ${esc(i2.headsign)}${l2.live ? ' · <span class="live-dot"></span>na żywo' : ''}</div>`;
-    html += stopListHtml(l2.k, l2.D, l2.pos, l2.arrPos, l2.live ? l2.delay * 1000 : 0, vehPosOf(l2));
-  }
-  return `<div class="detail" data-act="noop">${html}</div>`;
-}
-
-// ======================================================================
 // Renderowanie: widok + odświeżane fragmenty
 // ======================================================================
+const expanded = new Set(); // klucze rozwiniętych wierszy (rowKey)
 let LIVE = new Map();
 function live(key, fn) { LIVE.set(key, fn); return `<div data-live="${esc(key)}">${safe(fn)}</div>`; }
 function safe(fn) { try { return fn(); } catch (e) { console.error(e); return `<div class="banner err">Błąd: ${esc(e.message)}</div>`; } }
@@ -567,7 +385,8 @@ function resultsHtml(res, now, { limit = Infinity, compact = false } = {}) {
   if (S.settings.hideWorse) rows = rows.filter((r) => !(r.worse && !r.best));
   if (compact) rows = rows.filter((r) => !(r.walk && r.leave < now - 90000));
   if (!rows.length) return `<div class="empty"><p>Brak bezpośrednich kursów w najbliższych ${Math.round((res.toMs - now) / 60000)} min.</p></div>`;
-  return `<ul class="rows">${rows.slice(0, limit).map((r) => rowHtml(r, now, { compact })).join('')}</ul>`;
+  const open = (r) => !compact && expanded.has(rowKey(r));
+  return `<ul class="rows">${rows.slice(0, limit).map((r) => rowHtml(r, now, { tt: TT, rt: RT.data, open: open(r), compact })).join('')}</ul>`;
 }
 function viewHome() {
   const nd = needsData(); if (nd) return nd;
