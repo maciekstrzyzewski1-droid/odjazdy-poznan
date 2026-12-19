@@ -10,6 +10,9 @@ w wybranym promieniu (np. 400 m) do celu (np. „Praca”) – także te, które
   przystanek docelowy, czas jazdy i godzinę dotarcia na miejsce.
 - **Najszybciej / wolniej**: oznacza kurs, który najwcześniej dowiezie na miejsce, i przygasza te, przy których
   późniejszy kurs dowiezie szybciej (np. linia jadąca okrężnie). Nic nie jest ukrywane, chyba że to włączysz.
+- **Pieszo**: w każdym zapytaniu z celem wiersz „Pieszo” z odległością, czasem dojścia („ok. 20 min”) i godziną
+  dotarcia; liczy się do „najszybciej”, ale nie przygasza kursów. Widoczny, gdy pieszo to najwyżej 45 min albo gdy
+  pieszo dotrzesz najwcześniej. Wyłączysz go w Ustawieniach („Pokazuj dojście pieszo jako opcję”).
 - **W pobliżu**: wszystkie odjazdy z przystanków wokół Ciebie (promień 100–1000 m).
 - **Przystanki**: wyszukiwarka (bez polskich znaków też działa), tablica słupków, filtr „Dokąd?”.
 - **Przesiadki**: obok połączeń bezpośrednich – opcje z jedną przesiadką (z dojściem do 250 m między słupkami),
@@ -74,7 +77,10 @@ aplikacja pokaże baner „rozkład nieaktualny”; wtedy Actions → Run workfl
 | Ścieżka | Co robi |
 |---|---|
 | `scripts/build-data.mjs` | pobiera GTFS, wybiera pliki na dni, kompresuje do `app/data/` |
-| `app/engine.js` | silnik: odjazdy, połączenia, czas Europe/Warsaw, dekoder GTFS-RT |
+| `app/engine.js` | silnik: odjazdy, połączenia, czas Europe/Warsaw, dekoder GTFS-RT, szacunek dojścia pieszo |
+| `app/util.js` | drobne narzędzia bez DOM: `esc`, formatowanie odległości, rodzaj linii, znaczek linii |
+| `app/state.js` | stan użytkownika: domyślne ustawienia i sprawdzanie danych z pamięci lub z pliku ustawień |
+| `app/rows.js` | szablony wierszy wyników (odjazd, połączenie, przesiadka, „Pieszo”, rozwinięcie kursu) |
 | `app/app.js`, `style.css`, `index.html` | interfejs (PWA, bez frameworków) |
 | `app/sw.js` | tryb offline |
 | `server/dev-server.mjs` | serwer lokalny + pośrednik GTFS-RT |
