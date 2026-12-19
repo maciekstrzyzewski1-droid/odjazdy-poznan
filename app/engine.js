@@ -430,12 +430,18 @@ export function walkEstimate(a, b, { speed, detour }) {
   return { dist, sec: Math.round((dist * detour) / speed * 60) };
 }
 
-// Dokleja wiersz „Pieszo” na początek (bez mutacji): zawsze dla bliskiego celu,
-// dla dalekiego tylko gdy pieszo jest na miejscu nie później niż najszybsza opcja z listy.
+// Opcje, na które jeszcze zdążysz (wyjście nie wcześniej niż teraz) i ze znaną godziną dotarcia.
+// Wspólne dla addWalkRow i markWorse – „najszybciej” znaczy w obu to samo.
+const catchable = (rows, nowMs) => rows.filter((r) => r.leave >= nowMs && r.door != null);
+
+// Dokleja wiersz „Pieszo” na początek (bez mutacji): zawsze dla bliskiego celu, dla dalekiego tylko gdy
+// pieszo jest na miejscu nie później niż najszybsza opcja, na którą jeszcze zdążysz.
+// Dotarcie w pełnych minutach (jak „ok. N min” w wierszu), żeby godzina, sortowanie i „najszybciej” się zgadzały;
+// próg 45 min liczony z surowych sekund.
 export function addWalkRow(rows, est, nowMs) {
   if (!est) return rows;
-  const door = nowMs + est.sec * 1000;
-  const doors = rows.map((r) => r.door).filter((d) => d != null);
+  const door = nowMs + Math.round(est.sec / 60) * 60000;
+  const doors = catchable(rows, nowMs).map((r) => r.door);
   const fastest = doors.length ? Math.min(...doors) : Infinity;
   if (est.sec > WALK_MAX_SEC && door > fastest) return rows;
   const walk = { walkOnly: true, dist: est.dist, sec: est.sec, dep: nowMs, pDep: nowMs, leave: nowMs, door };
@@ -445,7 +451,7 @@ export function addWalkRow(rows, est, nowMs) {
 // Opcja jest „wolniejsza”, jeśli inna pozwala wyjść nie wcześniej i być na miejscu ≥1 min szybciej.
 // Oznacza: r.best (najwcześniej na miejscu), r.worse (lepsza alternatywa). Wymaga r.leave i r.door.
 export function markWorse(rows, nowMs) {
-  const ok = rows.filter((r) => r.leave >= nowMs && r.door != null);
+  const ok = catchable(rows, nowMs);
   let best = null;
   for (const r of ok) if (!best || r.door < best.door || (r.door === best.door && r.leave > best.leave)) best = r;
   for (const r of rows) { r.best = false; r.worse = null; }
