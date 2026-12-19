@@ -5,6 +5,10 @@ Stan: **nic z tego nie jest budowane**. Kolejność ustalona z Maćkiem:
 2. **Mapa dojazdu** – do zaprojektowania po „Pieszo”.
 3. **Pamięć tras w innych miastach** – odłożona.
 
+**Aktualizacja 19.12.2026:** po „Pieszo” wchodzą najpierw wyszukiwarka z pamięcią, adresy Poznania i mapa z kolorowymi
+pinezkami – projekt zatwierdzony: `2026-12-19-pinezki-wyszukiwarka-design.md`. Ta mapa jest pierwszym krokiem
+„Mapy dojazdu”; reszta (kropki przystanków z liniami, rozpisane przesiadki) – kolejny etap.
+
 ## Cel nadrzędny (słowami Maćka)
 Łatwe, samodzielne poruszanie się po Poznaniu ze wszystkimi opcjami: zawsze wiedzieć, czym dojadę
 do domu, pracy czy do dziewczyny, z każdego miejsca – bez pamiętania numerów. Pociągi nieistotne.
