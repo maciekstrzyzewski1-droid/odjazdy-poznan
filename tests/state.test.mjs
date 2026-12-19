@@ -15,3 +15,7 @@ test('normalizeState: odrzuca złe miejsca i przycina wartości', () => {
   assert.equal(s.settings.speed, 140);
   assert.equal(s.settings.detour, 1);
 });
+test('normalizeState: „Pieszo” domyślnie włączone, wyłączenie się zapamiętuje', () => {
+  assert.equal(normalizeState(null).settings.walk, true);
+  assert.equal(normalizeState({ settings: { walk: false } }).settings.walk, false);
+});

@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   xfer: true,       // połączenia z jedną przesiadką (gdy wyraźnie szybsze)
   xferMin: 2,       // minimalny czas na przesiadkę (min)
   gpsOk: false,     // użytkownik zobaczył wyjaśnienie i zgodził się na lokalizację
+  walk: true,       // wiersz „Pieszo” w zapytaniach z celem
 };
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);

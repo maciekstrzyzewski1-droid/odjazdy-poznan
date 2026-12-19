@@ -1,9 +1,9 @@
 // Odjazdy Poznań – interfejs. Dane: ZTM Poznań (GTFS + GTFS-RT). Aplikacja nieoficjalna.
 import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
-  pruneTransfers, routeCmp, RT_MAX_ABS_DELAY } from './engine.js';
+  pruneTransfers, routeCmp, RT_MAX_ABS_DELAY, walkEstimate, addWalkRow } from './engine.js';
 import { esc, uid, fmtDist, postOf, isTram, badge } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
-import { rowKey, rowHtml } from './rows.js';
+import { rowKey, rowHtml, walkRowHtml } from './rows.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -231,6 +231,12 @@ function transfersFor(A, B, fromMs, toMs) {
     .map((r) => ({ ...r, xfer: { ...r.xfer }, leg2: { ...r.leg2 } }));
 }
 
+// „Odjazd”: pieszo zawsze na górze (wychodzisz teraz); „Na miejscu”: wszystko, także pieszo, według godziny dotarcia
+const walkFirst = (a, b) => Number(!!b.walkOnly) - Number(!!a.walkOnly);
+const ROW_SORT = {
+  arr: (a, b) => a.door - b.door || a.pDep - b.pDep,
+  dep: (a, b) => walkFirst(a, b) || a.pDep - b.pDep || (a.door ?? 0) - (b.door ?? 0),
+};
 function runQuery(q, now, windowMin) {
   if (!TT) return { error: DATA_ERR || 'Brak danych rozkładu' };
   const A = areaFor(q.from, q.rFrom);
@@ -276,6 +282,8 @@ function runQuery(q, now, windowMin) {
   if (B) {
     rows = dedupeTrips(rows, now, (r) => `${r.leg2 ? 'x|' : ''}${r.k}|${r.D}`);
     rows = pruneTransfers(rows, now);
+    // pieszo: od środka startu (GPS / miejsce / zespół) do środka celu – przed markWorse, żeby liczyło się do „najszybciej”
+    if (S.settings.walk) rows = addWalkRow(rows, walkEstimate(A, B, S.settings), now);
   } else {
     // tablica bez celu: zwijamy tylko kolejne słupki tej samej „wizyty” kursu w okolicy;
     // kurs pętlowy, który wraca w okolicę później, zostaje pokazany dwa razy (np. 148 na lotnisko)
@@ -284,8 +292,7 @@ function runQuery(q, now, windowMin) {
     rows = dedupeTrips(rows, now, (r) => keys.get(r));
   }
   if (B) markWorse(rows, now);
-  const sort = q.to && q.sort === 'arr' ? 'arr' : 'dep';
-  rows.sort(sort === 'arr' ? (a, b) => a.door - b.door || a.pDep - b.pDep : (a, b) => a.pDep - b.pDep || (a.door ?? 0) - (b.door ?? 0));
+  rows.sort(ROW_SORT[q.to && q.sort === 'arr' ? 'arr' : 'dep']);
   return { rows, A, B, live: !!live, toMs, lines: [...lines.values()].sort(routeCmp) };
 }
 
@@ -384,10 +391,17 @@ function resultsHtml(res, now, { limit = Infinity, compact = false } = {}) {
   let rows = res.rows;
   if (S.settings.hideWorse) rows = rows.filter((r) => !(r.worse && !r.best));
   if (compact) rows = rows.filter((r) => !(r.walk && r.leave < now - 90000));
-  if (!rows.length) return `<div class="empty"><p>Brak bezpośrednich kursów w najbliższych ${Math.round((res.toMs - now) / 60000)} min.</p></div>`;
+  const winMin = Math.round((res.toMs - now) / 60000);
+  if (!rows.length) return `<div class="empty"><p>Brak bezpośrednich kursów w najbliższych ${winMin} min.</p></div>`;
   const open = (r) => !compact && expanded.has(rowKey(r));
-  return `<ul class="rows">${rows.slice(0, limit).map((r) => rowHtml(r, now, { tt: TT, rt: RT.data, open: open(r), compact })).join('')}</ul>`;
+  const { speed, detour } = S.settings;
+  const html = rows.slice(0, limit).map((r) => (r.walkOnly
+    ? walkRowHtml(r, now, { open: open(r), speed, detour })
+    : rowHtml(r, now, { tt: TT, rt: RT.data, open: open(r), compact }))).join('');
+  const onlyWalk = !rows.some((r) => !r.walkOnly);
+  return `<ul class="rows">${html}</ul>${onlyWalk ? `<p class="hint">Brak kursów w najbliższych ${winMin} min.</p>` : ''}`;
 }
+const ridesCount = (rows) => rows.filter((r) => !r.walkOnly).length;
 function viewHome() {
   const nd = needsData(); if (nd) return nd;
   const needGps = S.sections.some((s) => s.from.type === 'gps' || s.to?.type === 'gps');
@@ -410,7 +424,7 @@ function viewHome() {
           const now = Date.now();
           const res = runQuery(sec, now, Math.min(S.settings.window, 120));
           return resultsHtml(res, now, { limit: 4, compact: true })
-            + (res.rows ? `<div class="card-f"><span>${res.rows.length} kursów w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
+            + (res.rows ? `<div class="card-f"><span>${ridesCount(res.rows)} kursów w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
         })}
       </section>`;
     }
@@ -626,6 +640,7 @@ function viewSettings() {
         <input type="range" min="100" max="1000" step="50" value="${st.radius}" data-set="radius"></label>
       <label class="field"><span>Pokazuj kursy na najbliższe: <b data-out="window">${st.window} min</b></span>
         <input type="range" min="30" max="240" step="15" value="${st.window}" data-set="window"></label>
+      <label class="check"><input type="checkbox" data-set="walk" ${st.walk ? 'checked' : ''}> Pokazuj dojście pieszo jako opcję</label>
       <label class="check"><input type="checkbox" data-set="hideWorse" ${st.hideWorse ? 'checked' : ''}> Ukrywaj wolniejsze opcje (gdy późniejszy kurs dowiezie szybciej)</label>
       <label class="check"><input type="checkbox" data-set="xfer" ${st.xfer ? 'checked' : ''}> Pokazuj połączenia z 1 przesiadką (tylko gdy wyraźnie szybsze niż bezpośrednie)</label>
       <label class="field"><span>Minimalny czas na przesiadkę</span><select data-set="xferMin">

@@ -3,7 +3,26 @@
 import { fmtHM } from './engine.js';
 import { esc, fmtDist, postOf, badge } from './util.js';
 
-export const rowKey = (r) => `${r.k}|${r.D}|${r.pos}${r.leg2 ? `|x${r.leg2.k}` : ''}`;
+export const rowKey = (r) => (r.walkOnly ? 'walk' : `${r.k}|${r.D}|${r.pos}${r.leg2 ? `|x${r.leg2.k}` : ''}`);
+
+// ---------- wiersz „Pieszo” (r z addWalkRow: dist, sec, door) ----------
+const WALK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<circle cx="13.5" cy="4.5" r="2"/><path d="M12.5 8.5 11 14.5l3 3 1 3.5M11 14.5 8 21M7 12.5l2.5-3.5 3-.5 2.5 3 3 1"/></svg>';
+const fmtNum = (x) => String(+(+x).toFixed(2)).replace('.', ',');
+export function walkRowHtml(r, now, { open = false, speed, detour } = {}) {
+  const min = Math.round(r.sec / 60);
+  const dist = esc(fmtDist(r.dist));
+  const best = r.best ? '<span class="tag best">najszybciej</span>' : '';
+  const detail = open
+    ? `<div class="detail" data-act="noop"><div class="meta">Liczymy: ${dist} w linii prostej × krętość ulic ${esc(fmtNum(detour))} ÷ tempo ${esc(fmtNum(speed))} m/min ≈ ${min} min. Przy rzece lub torach droga bywa dłuższa.</div></div>`
+    : '';
+  return `<li class="row walk" data-act="toggle" data-key="${rowKey(r)}">
+    <span class="badge walk" title="Pieszo">${WALK_ICON}</span>
+    <div class="main"><div class="l1"><span class="hs">Pieszo · <span class="nw">ok. ${dist}</span></span>${best}</div></div>
+    <div class="when"><div class="mins"><small class="approx">ok. </small>${min}<small>min</small></div><div class="hm"><span class="lbl">na miejscu</span> ${fmtHM(r.door)}</div><div class="leave go">teraz</div></div>
+    ${detail}
+  </li>`;
+}
 
 function minsHtml(ms, now) {
   const diff = ms - now;
