@@ -419,6 +419,29 @@ export function boardKeys(tt, rows, inA, minGapMs = 10 * 60000) {
   return keys;
 }
 
+// ---------- Pieszo ----------
+export const WALK_MAX_SEC = 45 * 60;
+export const WALK_MIN_M = 50;
+
+// Szacunek dojścia: odległość w linii prostej × współczynnik krętości ÷ tempo (m/min).
+export function walkEstimate(a, b, { speed, detour }) {
+  const dist = distM(a.lat, a.lon, b.lat, b.lon);
+  if (dist < WALK_MIN_M) return null;
+  return { dist, sec: Math.round((dist * detour) / speed * 60) };
+}
+
+// Dokleja wiersz „Pieszo” na początek (bez mutacji): zawsze dla bliskiego celu,
+// dla dalekiego tylko gdy pieszo jest na miejscu nie później niż najszybsza opcja z listy.
+export function addWalkRow(rows, est, nowMs) {
+  if (!est) return rows;
+  const door = nowMs + est.sec * 1000;
+  const doors = rows.map((r) => r.door).filter((d) => d != null);
+  const fastest = doors.length ? Math.min(...doors) : Infinity;
+  if (est.sec > WALK_MAX_SEC && door > fastest) return rows;
+  const walk = { walkOnly: true, dist: est.dist, sec: est.sec, dep: nowMs, pDep: nowMs, leave: nowMs, door };
+  return [walk, ...rows];
+}
+
 // Opcja jest „wolniejsza”, jeśli inna pozwala wyjść nie wcześniej i być na miejscu ≥1 min szybciej.
 // Oznacza: r.best (najwcześniej na miejscu), r.worse (lepsza alternatywa). Wymaga r.leave i r.door.
 export function markWorse(rows, nowMs) {
@@ -427,9 +450,10 @@ export function markWorse(rows, nowMs) {
   for (const r of ok) if (!best || r.door < best.door || (r.door === best.door && r.leave > best.leave)) best = r;
   for (const r of rows) { r.best = false; r.worse = null; }
   if (best) best.best = true;
-  for (const x of ok) {
+  const rides = ok.filter((r) => !r.walkOnly);
+  for (const x of rides) {
     let alt = null;
-    for (const y of ok) {
+    for (const y of rides) {
       if (y === x) continue;
       if (y.leave >= x.leave && y.door <= x.door - 60000 && (!alt || y.door < alt.door)) alt = y;
     }
