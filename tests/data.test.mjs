@@ -1,13 +1,17 @@
-// Testy na prawdziwych danych (po `node scripts/build-data.mjs`). Bez danych – pomijane.
+// Testy na prawdziwych danych (po `node scripts/build-data.mjs` i `node scripts/build-addr.mjs`). Bez danych – pomijane.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Timetable, serviceBase, warsawYmd } from '../app/engine.js';
+import { decodeAddr, searchAddr } from '../app/addr.js';
+import { validateAddr } from '../scripts/lib/addr-pack.mjs';
 
 const metaPath = new URL('../app/data/meta.json', import.meta.url);
 const have = fs.existsSync(metaPath);
+const readMeta = () => JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+const haveAddr = have && Boolean(readMeta().files.addr);
 const load = () => {
-  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const meta = readMeta();
   const tt = JSON.parse(fs.readFileSync(new URL(`../app/data/${meta.files.timetable}`, import.meta.url), 'utf8'));
   const ids = JSON.parse(fs.readFileSync(new URL(`../app/data/${meta.files.tripIds}`, import.meta.url), 'utf8'));
   return { meta, T: new Timetable(tt, meta), ids };
@@ -61,4 +65,15 @@ test('dane: kursy nocne po północy należą do poprzedniego dnia kursowania', 
 test('dane: obejmują dzień budowania', { skip: !have && 'brak app/data' }, () => {
   const { meta, T } = load();
   assert.ok(T.covers(meta.today), `rozkład nie obejmuje ${meta.today}`);
+});
+
+// Te same progi co w scripts/build-addr.mjs: plik, który skrypt przyjął, nie zatrzyma publikacji z innego powodu.
+test('dane: adresy Poznania (PRG)', { skip: !haveAddr && 'brak pliku adresów' }, () => {
+  const meta = readMeta();
+  const file = JSON.parse(fs.readFileSync(new URL(`../app/data/${meta.files.addr}`, import.meta.url), 'utf8'));
+  assert.deepEqual(validateAddr(file), []);
+  assert.equal(meta.addr.count, file.count);
+  const idx = decodeAddr(file);
+  assert.equal(idx.count, file.count);
+  assert.equal(searchAddr(idx, ['polwiejska'])[0].name, 'Półwiejska');
 });

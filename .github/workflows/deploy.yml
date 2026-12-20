@@ -28,6 +28,20 @@ jobs:
           node-version: 24
       - name: Pobierz i przetwórz rozkład
         run: node scripts/build-data.mjs
+      # Adresy nigdy nie zatrzymują publikacji rozkładu: oba kroki mają continue-on-error,
+      # a build-addr bez żadnej dobrej kopii kończy się ostrzeżeniem i publikacją bez adresów.
+      - name: Tydzień (klucz pamięci adresów)
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: .cache/addr
+          key: addr-${{ steps.week.outputs.week }}
+          restore-keys: addr-
+      - name: Adresy Poznania (PRG, raz w tygodniu)
+        continue-on-error: true
+        run: node scripts/build-addr.mjs
       - name: Testy
         run: node --test "tests/*.test.mjs"
       - name: Konfiguracja pośrednika danych na żywo
