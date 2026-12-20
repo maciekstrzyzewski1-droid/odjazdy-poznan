@@ -14,3 +14,21 @@ export function kindOf(route) {
 export const isTram = (route) => kindOf(route) === 'tram';
 export const badge = (route, sm = false) => `<span class="badge ${kindOf(route)}${sm ? ' sm' : ''}" title="${esc(route.agency)}">${esc(route.short)}</span>`;
 export function clamp(x, a, b) { x = +x; if (!Number.isFinite(x)) return a; return Math.min(b, Math.max(a, x)); }
+
+// Kolory pinezek: [klucz, kolor]; klucz zapisuje się w miejscu (`color`), kolor trafia do CSS i na mapę.
+export const PIN_COLORS = [['amber', '#ffb627'], ['red', '#e5484d'], ['green', '#30a46c'], ['blue', '#3e7bfa'], ['violet', '#8e4ec6'], ['pink', '#d6409f'], ['teal', '#12a594'], ['slate', '#6f7a86']];
+export const DEFAULT_PIN_COLOR = 'amber';
+const INK_DARK = '#141414';
+const INK_LIGHT = '#ffffff';
+const INK_LUMINANCE_THRESHOLD = 0.4;
+const srgbToLinear = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+/**
+ * Kolor napisu na pinezce: ciemny na jasnym tle, biały na ciemnym (luminancja względna WCAG > 0,4 → ciemny).
+ * @param {string} hex kolor tła, np. '#ffb627'
+ * @returns {'#141414'|'#ffffff'}
+ */
+export function inkFor(hex) {
+  const n = parseInt(String(hex).replace('#', ''), 16);
+  const lum = 0.2126 * srgbToLinear((n >> 16) & 255) + 0.7152 * srgbToLinear((n >> 8) & 255) + 0.0722 * srgbToLinear(n & 255);
+  return lum > INK_LUMINANCE_THRESHOLD ? INK_DARK : INK_LIGHT;
+}

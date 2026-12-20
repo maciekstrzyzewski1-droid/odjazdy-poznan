@@ -1,0 +1,90 @@
+// Odjazdy Poznań – pinezki: kolory i niemutujące operacje na miejscach, sekcjach i historii. Bez DOM.
+import { PIN_COLORS, DEFAULT_PIN_COLOR } from './util.js';
+
+const isPlaceEp = (ep, id) => !!ep && ep.type === 'place' && ep.id === id;
+const isGpsToPin = (x, id) => !!x.from && x.from.type === 'gps' && isPlaceEp(x.to, id);
+const validColor = (c) => PIN_COLORS.some(([k]) => k === c);
+
+/**
+ * Pierwszy nieużyty kolor w kolejności PIN_COLORS; gdy wszystkie użyte – najrzadziej używany (remis: kolejność PIN_COLORS).
+ * @param {{color?: string}[]} places
+ * @returns {string} klucz koloru
+ */
+export function nextColor(places) {
+  const counts = PIN_COLORS.map(([k]) => places.filter((p) => p.color === k).length);
+  return PIN_COLORS[counts.indexOf(Math.min(...counts))][0];
+}
+
+/**
+ * Pierwszy znak nazwy (po przycięciu, wielka litera, cały punkt kodowy); pusta nazwa → '•'.
+ * @param {string} name
+ * @returns {string}
+ */
+export function pinLetter(name) {
+  const first = Array.from(String(name ?? '').trim())[0];
+  return first ? first.toLocaleUpperCase('pl') : '•';
+}
+
+/**
+ * Proponowana nazwa nowej pinezki: najbliższy adres, potem „przy: przystanek”, na końcu „Pinezka N”.
+ * @param {{nearestAddrLabel?: string|null, nearestStopName?: string|null, count: number}} p count = ile pinezek już jest
+ * @returns {string}
+ */
+export function pinName({ nearestAddrLabel, nearestStopName, count }) {
+  if (nearestAddrLabel) return nearestAddrLabel;
+  if (nearestStopName) return `przy: ${nearestStopName}`;
+  return `Pinezka ${count + 1}`;
+}
+
+/** Czy miejsce ma sekcję „Moja lokalizacja → to miejsce”. */
+export function isPinned(S, id) {
+  return S.sections.some((x) => isGpsToPin(x, id));
+}
+
+function homeSection(S, place, sectionId) {
+  return { id: sectionId, name: '→ ' + place.name, from: { type: 'gps' }, to: { type: 'place', id: place.id }, rFrom: S.settings.radius, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep' };
+}
+
+/** Dodaje sekcję GPS → miejsce (gdy miejsce istnieje i jeszcze jej nie ma). */
+export function pinToHome(S, id, sectionId) {
+  const place = S.places.find((p) => p.id === id);
+  if (!place || isPinned(S, id)) return S;
+  return { ...S, sections: [...S.sections, homeSection(S, place, sectionId)] };
+}
+
+/** Usuwa tylko sekcje GPS → to miejsce; sekcje z innym startem zostają. */
+export function unpinFromHome(S, id) {
+  return { ...S, sections: S.sections.filter((x) => !isGpsToPin(x, id)) };
+}
+
+/**
+ * Dodaje miejsce (kolor: własny poprawny albo nextColor); opcjonalnie od razu z sekcją GPS → miejsce.
+ * @param {object} S stan
+ * @param {{id: string, name: string, lat: number, lon: number, color?: string}} place
+ * @param {{withSection?: boolean, sectionId?: string, radius?: number}} [opts] radius nadpisuje S.settings.radius
+ * @returns {object} nowy stan
+ */
+export function addPlace(S, place, { withSection = false, sectionId, radius } = {}) {
+  const added = { ...place, color: validColor(place.color) ? place.color : nextColor(S.places) };
+  const next = { ...S, places: [...S.places, added] };
+  if (!withSection) return next;
+  const base = radius == null ? next : { ...next, settings: { ...next.settings, radius } };
+  return { ...next, sections: pinToHome(base, added.id, sectionId).sections };
+}
+
+/** Zmienia pola miejsca (id nie do zmiany); zły kolor w patchu jest ignorowany. */
+export function updatePlace(S, id, patch) {
+  const { id: _ignored, ...rest } = patch;
+  if (rest.color !== undefined && !validColor(rest.color)) delete rest.color;
+  return { ...S, places: S.places.map((p) => (p.id === id ? { ...p, ...rest } : p)) };
+}
+
+/** Usuwa miejsce, każdą sekcję, której start lub cel to to miejsce, i wpisy historii tego miejsca. */
+export function removePlace(S, id) {
+  return {
+    ...S,
+    places: S.places.filter((p) => p.id !== id),
+    sections: S.sections.filter((x) => !isPlaceEp(x.from, id) && !isPlaceEp(x.to, id)),
+    history: (S.history || []).filter((h) => !(h.k === 'place' && h.id === id)),
+  };
+}

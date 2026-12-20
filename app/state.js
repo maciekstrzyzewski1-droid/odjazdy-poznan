@@ -1,6 +1,6 @@
 // Odjazdy Poznań – stan użytkownika (localStorage – tylko na tym urządzeniu): domyślne ustawienia
 // i sprawdzanie danych wczytanych z pamięci lub z pliku ustawień. Bez DOM.
-import { clamp } from './util.js';
+import { clamp, PIN_COLORS, DEFAULT_PIN_COLOR } from './util.js';
 import { trimHistory } from './search.js';
 
 export const DEFAULT_SETTINGS = {
@@ -79,7 +79,7 @@ function normalizeHistory(s, nowMs) {
 export function normalizeState(raw, nowMs = Date.now()) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const places = (Array.isArray(s.places) ? s.places : []).filter((p) => p && isStr(p.id) && isStr(p.name) && validPos(p))
-    .map((p) => ({ id: p.id, name: p.name.slice(0, 60), lat: p.lat, lon: p.lon }));
+    .map((p) => ({ id: p.id, name: p.name.slice(0, 60), lat: p.lat, lon: p.lon, color: PIN_COLORS.some(([k]) => k === p.color) ? p.color : DEFAULT_PIN_COLOR }));
   const sections = (Array.isArray(s.sections) ? s.sections : []).filter((x) => x && isStr(x.id) && isStr(x.name) && validEp(x.from)
     && (x.to == null || validEp(x.to)))
     .map((x) => ({
