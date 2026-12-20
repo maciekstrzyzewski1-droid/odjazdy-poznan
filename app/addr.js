@@ -2,7 +2,6 @@
 import { normalize, distM } from './engine.js';
 
 const UNIT = 1e5;
-const MAX_ADDR_STREETS = 5;
 
 /**
  * Zamienia plik adresów na indeks: płaskie tablice punktów + zakresy [start, end) per ulica.
@@ -49,20 +48,48 @@ function streetHit(index, s) {
   return { kind: 'street', name: index.streets[s], lat: lat / n, lon: lon / n, n };
 }
 
-function addrHits(index, streets, num, limit) {
-  const out = [];
-  for (const s of streets) {
-    for (let i = index.start[s]; i < index.start[s + 1] && out.length < limit; i++) {
-      if (!index.hn[i].toLowerCase().startsWith(num)) continue;
-      const name = index.streets[s];
-      out.push({ kind: 'addr', name, hn: index.hn[i], label: `${name} ${index.hn[i]}`, lat: index.lat[i], lon: index.lon[i] });
-    }
+function addrHit(index, s, i) {
+  const name = index.streets[s], hn = index.hn[i];
+  return { kind: 'addr', name, hn, label: `${name} ${hn}`, lat: index.lat[i], lon: index.lon[i] };
+}
+
+const startsWithDigit = (w) => /^\d/.test(w);
+// numer w postaci zapytania: normalize(hn); zwykłe numery („12”, „2A”) bez kosztownego normalize
+const SIMPLE_HN = /^[0-9a-z]+$/i;
+const hnKey = (hn) => (SIMPLE_HN.test(hn) ? hn.toLowerCase() : normalize(hn));
+
+// podział zapytania na ulicę i numer: największe k, przy którym słowo k zaczyna się cyfrą, a słowa przed nim pasują do ulicy
+function splitStreetNumber(index, qWords) {
+  for (let k = qWords.length - 1; k >= 1; k--) {
+    if (!startsWithDigit(qWords[k])) continue;
+    const streets = matchStreets(index, qWords.slice(0, k));
+    if (streets.length) return { streets, num: qWords.slice(k).join(' ') };
   }
-  return out;
+  return null;
+}
+
+// adresy, których numer zaczyna się od num: najpierw numery równe num, potem pozostałe; w obu grupach kolejność ulic, potem numerów
+function addrHits(index, streets, num, limit) {
+  const exact = [], prefix = [];
+  for (const s of streets) {
+    for (let i = index.start[s]; i < index.start[s + 1]; i++) {
+      const key = hnKey(index.hn[i]);
+      if (key === num) exact.push([s, i]);
+      else if (prefix.length < limit && key.startsWith(num)) prefix.push([s, i]);
+    }
+    if (exact.length >= limit) break;
+  }
+  return exact.concat(prefix).slice(0, limit).map(([s, i]) => addrHit(index, s, i));
 }
 
 /**
- * Szuka po początkach słów: najpierw ulice, a gdy żadna nie pasuje, adresy (ostatnie słowo od cyfry = numer, bez względu na wielkość liter).
+ * Szuka po początkach słów (bez polskich znaków i wielkości liter).
+ * Wiersze ulic: każde słowo jest początkiem słowa nazwy ulicy; najpierw ulice, których nazwa zaczyna się od całego zapytania,
+ * potem alfabetycznie. Wiersze adresów: zapytanie dzielone na ulicę i numer przy największym k, przy którym słowo k zaczyna się
+ * cyfrą, a słowa przed nim pasują do ulicy; numer = słowa od k (połączone spacją) jako początek normalize(hn), więc „12/1”
+ * znajduje „12/14”. Najpierw numery dokładne, potem początki; dalej kolejność ulic jak wyżej i kolejność numerów.
+ * Gdy są wiersze ulic, adresy dochodzą za nimi tylko wtedy, gdy ostatnie słowo zaczyna się cyfrą („3 maja 3”).
+ * Sam numer bez słów ulicy nie daje adresów. Wynik ucięty do limit.
  * @param {object} index AddrIndex z decodeAddr
  * @param {string[]} qWords słowa zapytania po normalize()
  * @param {number} [limit=8]
@@ -70,15 +97,11 @@ function addrHits(index, streets, num, limit) {
  */
 export function searchAddr(index, qWords, limit = 8) {
   if (!qWords.length) return [];
-  const asStreets = matchStreets(index, qWords);
-  if (asStreets.length) return asStreets.slice(0, limit).map((s) => streetHit(index, s));
-  let at = -1;
-  for (let i = qWords.length - 1; i >= 0; i--) if (/^\d/.test(qWords[i])) { at = i; break; }
-  if (at < 0) return [];
-  const streetWords = qWords.filter((_, i) => i !== at);
-  if (!streetWords.length) return [];
-  const streets = matchStreets(index, streetWords).slice(0, MAX_ADDR_STREETS);
-  return addrHits(index, streets, qWords[at], limit);
+  const streetRows = matchStreets(index, qWords).slice(0, limit).map((s) => streetHit(index, s));
+  if (streetRows.length && !startsWithDigit(qWords[qWords.length - 1])) return streetRows;
+  const split = splitStreetNumber(index, qWords);
+  const addrRows = split ? addrHits(index, split.streets, split.num, limit) : [];
+  return streetRows.concat(addrRows).slice(0, limit);
 }
 
 /**

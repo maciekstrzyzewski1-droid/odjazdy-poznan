@@ -67,7 +67,7 @@ test('dane: obejmują dzień budowania', { skip: !have && 'brak app/data' }, () 
   assert.ok(T.covers(meta.today), `rozkład nie obejmuje ${meta.today}`);
 });
 
-// Te same progi co w scripts/build-addr.mjs: plik, który skrypt przyjął, nie zatrzyma publikacji z innego powodu.
+// Dokładnie to, co sprawdza checkAddr w scripts/build-addr.mjs (zmieniać razem): plik, który skrypt przyjął, nie zatrzyma publikacji.
 test('dane: adresy Poznania (PRG)', { skip: !haveAddr && 'brak pliku adresów' }, () => {
   const meta = readMeta();
   const file = JSON.parse(fs.readFileSync(new URL(`../app/data/${meta.files.addr}`, import.meta.url), 'utf8'));

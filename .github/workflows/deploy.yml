@@ -28,20 +28,30 @@ jobs:
           node-version: 24
       - name: Pobierz i przetwórz rozkład
         run: node scripts/build-data.mjs
-      # Adresy nigdy nie zatrzymują publikacji rozkładu: oba kroki mają continue-on-error,
+      # Adresy nigdy nie zatrzymują publikacji rozkładu: wszystkie trzy kroki mają continue-on-error,
       # a build-addr bez żadnej dobrej kopii kończy się ostrzeżeniem i publikacją bez adresów.
-      - name: Tydzień (klucz pamięci adresów)
-        id: week
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      # Pamięć: odczyt najnowszej kopii (klucz główny nigdy nie trafia, decyduje prefiks addr-), a zapis
+      # tylko wtedy, gdy build-addr pobrał, sprawdził i zapisał nową kopię (fresh=true) – o wieku kopii
+      # decyduje wyłącznie --max-age-days (7 dni), więc PRG pobieramy najwyżej raz w tygodniu.
+      - name: Pamięć adresów – odczyt
+        uses: actions/cache/restore@v6
         continue-on-error: true
         with:
           path: .cache/addr
-          key: addr-${{ steps.week.outputs.week }}
+          key: addr-restore-${{ github.run_id }}
           restore-keys: addr-
-      - name: Adresy Poznania (PRG, raz w tygodniu)
+      - name: Adresy Poznania (PRG, najwyżej raz w tygodniu)
+        id: addr
         continue-on-error: true
+        timeout-minutes: 20
         run: node scripts/build-addr.mjs
+      - name: Pamięć adresów – zapis nowej kopii
+        if: steps.addr.outputs.fresh == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: .cache/addr
+          key: addr-${{ github.run_id }}
       - name: Testy
         run: node --test "tests/*.test.mjs"
       - name: Konfiguracja pośrednika danych na żywo

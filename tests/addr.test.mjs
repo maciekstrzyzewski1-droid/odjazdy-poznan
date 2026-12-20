@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { normalize } from '../app/engine.js';
-import { packAddr, validateAddr } from '../scripts/lib/addr-pack.mjs';
+import { packAddr, validateAddr, countSkipped } from '../scripts/lib/addr-pack.mjs';
 import { decodeAddr, searchAddr, nearestAddr } from '../app/addr.js';
 import { prgUrl, parsePrgPage } from '../scripts/lib/prg.mjs';
-const P =(street, hn, lat, lon) => ({ street, hn, lat, lon });
+import { run, checkAddr } from '../scripts/build-addr.mjs';
+const P = (street, hn, lat, lon) => ({ street, hn, lat, lon });
 const PTS = [P('Półwiejska', '2', 52.4031, 16.9301), P('Półwiejska', '2a', 52.4030, 16.9302), P('Półwiejska', '42', 52.4002, 16.9268),
   P('Półwiejska', '44', 52.4000, 16.9266), P('Polna', '5', 52.4180, 16.8930), P('3 Maja', '12', 52.4080, 16.9230),
   P('3 Maja', '1', 52.4085, 16.9235), P('Święty Marcin', '80', 52.4075, 16.9180), P('Święty Marcin', '8', 52.4079, 16.9290),
@@ -34,6 +38,43 @@ test('ulica: liczba adresów i punkt środkowy', () => {
   const h = searchAddr(idx, ['polwiejska'])[0];
   assert.equal(h.kind, 'street');
   assert.equal(h.n, 4);
+  // średnia czterech punktów Półwiejskiej
+  assert.ok(Math.abs(h.lat - (52.4031 + 52.4030 + 52.4002 + 52.4000) / 4) < 1.1e-5);
+  assert.ok(Math.abs(h.lon - (16.9301 + 16.9302 + 16.9268 + 16.9266) / 4) < 1.1e-5);
+});
+
+// Druga fikstura: kolejność ulic i numerów, numer będący też początkiem słowa ulicy, numer z ukośnikiem.
+const PTS2 = [P('Marcinkowskiego', '1', 52.4060, 16.9200), P('Aleja Marcina', '3', 52.4070, 16.9210),
+  P('3 Maja', '30', 52.4081, 16.9231), P('3 Maja', '3', 52.4080, 16.9230), P('3 Maja', '1', 52.4085, 16.9235),
+  P('Polna', '14', 52.4180, 16.8930), P('Półwiejska', '12/14', 52.4019, 16.9289), P('Półwiejska', '12', 52.4020, 16.9290),
+  P('Półwiejska', '1', 52.4031, 16.9301)];
+const idx2 = decodeAddr(packAddr(PTS2, 'x'));
+const q2 = (s, limit) => searchAddr(idx2, normalize(s).split(' ').filter(Boolean), limit).map((h) => h.label || h.name);
+
+test('szukanie: najpierw ulice, których nazwa zaczyna się od zapytania, potem alfabetycznie', () => {
+  assert.deepEqual(q2('marcin'), ['Marcinkowskiego', 'Aleja Marcina']);
+});
+test('szukanie: numer, który jest też początkiem słowa ulicy – najpierw ulica, potem adresy', () => {
+  assert.deepEqual(q2('3 maja 3'), ['3 Maja', '3 Maja 3', '3 Maja 30']);
+  assert.deepEqual(q2('3 maja'), ['3 Maja']);
+});
+test('szukanie: numer dokładny przed numerami od niego się zaczynającymi, potem kolejność ulic i numerów', () => {
+  assert.deepEqual(q2('pol 1'), ['Półwiejska 1', 'Polna 14', 'Półwiejska 12', 'Półwiejska 12/14']);
+});
+test('szukanie: numer z ukośnikiem znajduje się także po wpisaniu ukośnika', () => {
+  assert.deepEqual(q2('polwiejska 12'), ['Półwiejska 12', 'Półwiejska 12/14']);
+  assert.deepEqual(q2('polwiejska 12/1'), ['Półwiejska 12/14']);
+});
+test('szukanie: limit wyników', () => {
+  assert.deepEqual(q2('pol 1', 2), ['Półwiejska 1', 'Polna 14']);
+  assert.deepEqual(q2('3 maja 3', 2), ['3 Maja', '3 Maja 3']);
+  assert.deepEqual(q2('m', 1), ['Marcinkowskiego']);
+});
+test('szukanie: sam numer bez ulicy nic nie daje', () => {
+  assert.deepEqual(q('12'), []);
+  assert.deepEqual(q2('12'), []);
+  // „3” jest początkiem słowa ulicy „3 Maja”, więc to wiersz ulicy, a nie numer
+  assert.deepEqual(q2('3'), ['3 Maja']);
 });
 test('najbliższy adres w promieniu', () => {
   assert.equal(nearestAddr(idx, 52.40021, 16.92682, 40).label, 'Półwiejska 42');
@@ -52,6 +93,31 @@ test('validateAddr: nieskończona współrzędna nie przechodzi cicho', () => {
   const bad = JSON.parse(JSON.stringify({ ...file, pts: [['1', 1000, 0, '2', NaN, NaN, '3', 2000, 0]] }));
   assert.ok(validateAddr(bad, { min: 1, max: 10 }).length > 0);
   assert.ok(validateAddr(packAddr([P('Polna', '1', 53.5, 16.9)], 'x'), { min: 1, max: 10 }).length > 0);
+});
+test('validateAddr: zepsuta struktura pliku → lista błędów, nigdy wyjątek', () => {
+  const good = packAddr(PTS, 'x');
+  const broken = {
+    null: null, napis: 'x', pusty: {}, 'zła wersja': { ...good, v: 2 },
+    'streets nie tablica': { ...good, streets: 'Polna' }, 'pts nie tablica': { ...good, pts: null },
+    'pts krótsze niż streets': { ...good, pts: good.pts.slice(1) },
+    'wpis pts nie tablica': { ...good, pts: [...good.pts.slice(1), 'x'] },
+    'trójki niepełne': { ...good, pts: [[...good.pts[0], '9'], ...good.pts.slice(1)] },
+    'count niezgodny': { ...good, count: good.count + 1 },
+    'nazwa ulicy nie napis': { ...good, streets: [5, ...good.streets.slice(1)] },
+  };
+  for (const [name, file] of Object.entries(broken)) {
+    let errors;
+    assert.doesNotThrow(() => { errors = validateAddr(file, { min: 1, max: 100 }); }, name);
+    assert.ok(Array.isArray(errors) && errors.length > 0, name);
+  }
+});
+test('pakowanie: adres z ulicą, ale bez numeru, jest pomijany i liczony', () => {
+  const pts = [P('Polna', '1', 52.41, 16.90), P('Polna', null, 52.42, 16.90), P('Polna', '', 52.43, 16.90),
+    P(null, '5', 52.40, 16.90), P('Polna', '7', NaN, 16.90)];
+  const file = packAddr(pts, 'x');
+  assert.equal(file.count, 1);
+  assert.deepEqual(validateAddr(file, { min: 1, max: 10 }), []);
+  assert.deepEqual(countSkipped(pts), { noStreet: 1, noNumber: 2, noCoords: 1 });
 });
 
 // Prawdziwa odpowiedź WFS GUGiK (20.12.2026, z PROPERTYNAME), podzielona na wiersze; w drugim punkcie usunięta nazwa ulicy.
@@ -113,4 +179,108 @@ test('parsePrgPage: brak liczby punktów → null; odpowiedź z wyjątkiem WFS �
   const report = '<?xml version="1.0" encoding="UTF-8"?><ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/1.1" version="2.0.0">'
     + '<ows:Exception exceptionCode="NoApplicableCode"><ows:ExceptionText>Zbyt wiele zapyta&#324;</ows:ExceptionText></ows:Exception></ows:ExceptionReport>';
   assert.throws(() => parsePrgPage(report), /Zbyt wiele zapytań/);
+});
+
+// ---------- build-addr: pamięć, pobieranie, kopia zapasowa (bez sieci: pobieranie, zegar i log podstawione) ----------
+const NOW = Date.parse('2026-12-20T12:00:00Z');
+const DAY = 86_400_000;
+const daysAgo = (d) => new Date(NOW - d * DAY).toISOString();
+// ≥ 50 000 adresów (próg validateAddr) i Półwiejska, więc plik przechodzi tę samą kontrolę co w CI
+const BIG_POINTS = [];
+for (let s = 0; s < 500; s++) for (let n = 1; n <= 101; n++) BIG_POINTS.push(P(`Ulica ${s}`, String(n), 52.30 + s * 1e-4, 16.80 + n * 1e-4));
+BIG_POINTS.push(P('Półwiejska', '42', 52.4002, 16.9268));
+const NO_POLWIEJSKA = BIG_POINTS.filter((p) => p.street !== 'Półwiejska');
+const BIG = packAddr(BIG_POINTS, daysAgo(30));
+const failingFetch = async () => { throw new Error('PRG niedostępny'); };
+
+// katalog tymczasowy z meta.json po build-data i (opcjonalnie) kopią adresów w pamięci
+function sandbox(t, cacheFile = null) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-addr-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'data'), cache = path.join(dir, 'cache'), ghOut = path.join(dir, 'github-output');
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify({ version: 'x', files: { timetable: 'tt-x.json' } }, null, 2));
+  if (cacheFile) {
+    fs.mkdirSync(cache);
+    fs.writeFileSync(path.join(cache, 'addr.json'), JSON.stringify(cacheFile));
+  }
+  const lines = [];
+  const log = { log: (...a) => lines.push(a.join(' ')), warn: (...a) => lines.push(a.join(' ')) };
+  return {
+    opt: { out, cache, maxAgeDays: 7 }, lines,
+    deps: (fetchAll) => ({ fetchAll, now: () => NOW, log, githubOutput: ghOut }),
+    meta: () => JSON.parse(fs.readFileSync(path.join(out, 'meta.json'), 'utf8')),
+    ghOutput: () => fs.readFileSync(ghOut, 'utf8'),
+  };
+}
+
+test('checkAddr: ta sama kontrola co w tests/data.test.mjs', () => {
+  assert.deepEqual(checkAddr(BIG), []);
+  assert.ok(checkAddr(packAddr(PTS, 'x')).length > 0); // za mało adresów
+  assert.ok(checkAddr(packAddr(NO_POLWIEJSKA, 'x')).some((e) => e.includes('Półwiejska')));
+});
+test('build-addr: świeża kopia z pamięci – bez pobierania, fresh=false', async (t) => {
+  const box = sandbox(t, { ...BIG, built: daysAgo(2) });
+  let fetched = 0;
+  const res = await run(box.opt, box.deps(async () => { fetched++; return BIG_POINTS; }));
+  assert.equal(fetched, 0);
+  assert.equal(res.fresh, false);
+  assert.equal(box.meta().files.addr, res.published);
+  assert.equal(box.meta().addr.built, daysAgo(2));
+  assert.equal(box.ghOutput(), 'fresh=false\n');
+});
+test('build-addr: stara kopia + udane pobranie → nowy plik w pamięci i w meta.json, fresh=true', async (t) => {
+  const box = sandbox(t, { ...BIG, built: daysAgo(8) });
+  const res = await run(box.opt, box.deps(async () => [...BIG_POINTS, P('Półwiejska', '44', 52.4000, 16.9266)]));
+  assert.equal(res.fresh, true);
+  assert.deepEqual(box.meta().addr, { count: BIG.count + 1, built: daysAgo(0) });
+  assert.equal(box.meta().files.timetable, 'tt-x.json');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(box.opt.cache, 'addr.json'), 'utf8')).built, daysAgo(0));
+  assert.deepEqual(fs.readdirSync(box.opt.out).filter((f) => f.startsWith('addr-')), [res.published]);
+  assert.equal(box.ghOutput(), 'fresh=true\n');
+});
+test('build-addr: nowej kopii nie da się zapisać w pamięci → publikacja, ale fresh=false', async (t) => {
+  const box = sandbox(t);
+  fs.writeFileSync(box.opt.cache, 'plik zamiast katalogu'); // mkdir pamięci się nie uda
+  const res = await run(box.opt, box.deps(async () => BIG_POINTS));
+  assert.equal(res.fresh, false);
+  assert.equal(box.meta().addr.built, daysAgo(0));
+  assert.ok(box.lines.some((l) => l.startsWith('Nie zapisano kopii')));
+  assert.equal(box.ghOutput(), 'fresh=false\n');
+});
+test('build-addr: błąd pobierania + stara kopia → stara kopia z ostrzeżeniem, fresh=false', async (t) => {
+  const box = sandbox(t, { ...BIG, built: daysAgo(30) });
+  const res = await run(box.opt, box.deps(failingFetch));
+  assert.equal(res.fresh, false);
+  assert.equal(box.meta().addr.built, daysAgo(30));
+  assert.ok(box.lines.some((l) => l.startsWith('::warning::Adresy z ostatniej dobrej kopii')));
+  assert.equal(box.ghOutput(), 'fresh=false\n');
+});
+test('build-addr: błąd pobierania bez kopii → kończy się bez błędu (kod 0), meta.json bez zmian', async (t) => {
+  const box = sandbox(t);
+  const metaPath = path.join(box.opt.out, 'meta.json');
+  const before = fs.readFileSync(metaPath);
+  const res = await run(box.opt, box.deps(failingFetch)); // run kończy się bez wyjątku → CLI wychodzi z kodem 0
+  assert.deepEqual(res, { published: null, fresh: false });
+  assert.deepEqual(fs.readFileSync(metaPath), before);
+  assert.deepEqual(fs.readdirSync(box.opt.out), ['meta.json']);
+  assert.ok(box.lines.includes('::warning::Adresy niedostępne – publikacja bez adresów'));
+  assert.equal(box.ghOutput(), 'fresh=false\n');
+});
+test('build-addr: pobrane dane odrzucone przez kontrolę → stara kopia, fresh=false', async (t) => {
+  for (const [name, points] of [['za mało adresów', PTS], ['bez Półwiejskiej', NO_POLWIEJSKA]]) {
+    const box = sandbox(t, { ...BIG, built: daysAgo(8) });
+    const res = await run(box.opt, box.deps(async () => points));
+    assert.equal(res.fresh, false, name);
+    assert.equal(box.meta().addr.built, daysAgo(8), name);
+    assert.ok(box.lines.some((l) => l.includes('kontrola danych')), name);
+    assert.equal(box.ghOutput(), 'fresh=false\n', name);
+  }
+});
+test('build-addr: kopia w pamięci, która nie przechodzi kontroli, nie jest publikowana', async (t) => {
+  const box = sandbox(t, packAddr(NO_POLWIEJSKA, daysAgo(1)));
+  const res = await run(box.opt, box.deps(failingFetch));
+  assert.equal(res.published, null);
+  assert.ok(box.lines.some((l) => l.includes('odrzucona')));
+  assert.equal(box.meta().files.addr, undefined);
 });
