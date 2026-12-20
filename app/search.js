@@ -17,7 +17,12 @@ const SUB = { stop: 'przystanek', place: 'pinezka', addr: 'adres', street: 'ulic
  * @typedef {{k: 'stop'|'place'|'addr'|'street', id: string, label: string, sub: string, lat: number, lon: number, hist: boolean}} Suggestion
  */
 
-/** Suma użyć z wykładniczym zanikiem (połowa co 7 dni); czas z przyszłości = „teraz”. */
+/**
+ * Ile znaczy pozycja: suma użyć z wykładniczym zanikiem (połowa co 7 dni); czas z przyszłości liczy się jak „teraz”.
+ * @param {{t: number[]}} item pozycja historii (wystarczą czasy użyć)
+ * @param {number} nowMs bieżący czas (ms)
+ * @returns {number} Σ 0,5^(max(0, nowMs − t) ÷ 7 dni)
+ */
 export function frecency(item, nowMs) {
   const halfLifeMs = HIST_HALF_LIFE_DAYS * DAY_MS;
   let sum = 0;
@@ -25,39 +30,65 @@ export function frecency(item, nowMs) {
   return sum;
 }
 
-/** Przycina historię do limitów: ≤ 30 czasów na pozycję, ≤ 200 pozycji (wypadają najniższe frecency). Zwraca nową tablicę. */
-export function trimHistory(history, nowMs) {
-  const items = history.map((h) => ({ ...h, t: h.t.slice(0, HIST_MAX_USES) }));
-  if (items.length <= HIST_MAX_ITEMS) return items;
-  const keep = new Set(items
-    .map((h, i) => ({ i, f: frecency(h, nowMs) }))
-    .sort((a, b) => b.f - a.f || a.i - b.i)
-    .slice(0, HIST_MAX_ITEMS)
-    .map((x) => x.i));
-  return items.filter((_, i) => keep.has(i));
+// czasy od najnowszego (kopia), najwyżej 30 – niezależnie od kolejności na wejściu i cofniętego zegara
+const trimUses = (h) => ({ ...h, t: [...h.t].sort((a, b) => b - a).slice(0, HIST_MAX_USES) });
+
+// najwyżej max pozycji w dotychczasowej kolejności; wypadają najniższe frecency (przy remisie późniejsze w tablicy)
+function keepTop(items, nowMs, max) {
+  if (items.length <= max) return items;
+  const keep = new Set(topHistory(items, nowMs, max));
+  return items.filter((h) => keep.has(h));
 }
 
-/** Zapisuje użycie pozycji (nowa tablica, nic nie mutuje). */
-export function recordUse(history, { k, id, label, lat, lon }, nowMs) {
-  const old = history.find((h) => h.k === k && h.id === id);
-  const item = { k, id, label, t: [nowMs, ...(old ? old.t : [])] };
-  if (lat != null && lon != null) { item.lat = lat; item.lon = lon; }
-  const rest = history.filter((h) => h !== old);
-  return trimHistory([item, ...rest], nowMs);
+// pierwsze z podanych miejsc, które ma obie współrzędne, jako { lat, lon } (albo {})
+function posOf(...cands) {
+  const p = cands.find((c) => c && c.lat != null && c.lon != null);
+  return p ? { lat: p.lat, lon: p.lon } : {};
 }
 
 /**
- * Usuwa pozycję z historii (nowa tablica, nic nie mutuje).
+ * Przycina historię do limitów: ≤ 30 najnowszych czasów na pozycję, ≤ 200 pozycji (wypadają najniższe frecency).
+ * @param {HistoryItem[]} history
+ * @param {number} nowMs bieżący czas (ms) do liczenia frecency
+ * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
+ */
+export function trimHistory(history, nowMs) {
+  return keepTop(history.map(trimUses), nowMs, HIST_MAX_ITEMS);
+}
+
+/**
+ * Zapisuje użycie pozycji: dopisuje czas, przenosi ją na początek i przycina historię.
+ * Zapisana pozycja nigdy nie wypada przy przycinaniu; bez lat/lon zostają współrzędne zapisane wcześniej.
+ * @param {HistoryItem[]} history
+ * @param {{k: 'stop'|'place'|'addr', id: string, label: string, lat?: number, lon?: number}} use wybrana pozycja
+ * @param {number} nowMs czas użycia (ms)
+ * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
+ */
+export function recordUse(history, { k, id, label, lat, lon }, nowMs) {
+  const old = history.find((h) => h.k === k && h.id === id);
+  const item = trimUses({ k, id, label, ...posOf({ lat, lon }, old), t: [nowMs, ...(old ? old.t : [])] });
+  const rest = history.filter((h) => h !== old).map(trimUses);
+  return [item, ...keepTop(rest, nowMs, HIST_MAX_ITEMS - 1)];
+}
+
+/**
+ * Usuwa pozycję z historii.
  * @param {HistoryItem[]} history
  * @param {string} k rodzaj pozycji
  * @param {string} id identyfikator pozycji
- * @returns {HistoryItem[]}
+ * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
  */
 export function forget(history, k, id) {
   return history.filter((h) => !(h.k === k && h.id === id));
 }
 
-/** Pozycje o największym frecency (pozycje `place` rozwiązuje wywołujący). */
+/**
+ * Pozycje o największym frecency (przy remisie wcześniejsze w tablicy). Pozycje `place` rozwiązuje wywołujący.
+ * @param {HistoryItem[]} history
+ * @param {number} nowMs bieżący czas (ms)
+ * @param {number} n ile pozycji najwyżej
+ * @returns {HistoryItem[]} nowa tablica tych samych pozycji
+ */
 export function topHistory(history, nowMs, n) {
   return history
     .map((h, i) => ({ h, i, f: frecency(h, nowMs) }))
