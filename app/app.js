@@ -563,12 +563,19 @@ function viewNearby() {
 
 // ---------- Szukaj: historia, pinezki, przystanki i adresy (search-ui.js) ----------
 const SEARCH_PH = 'Przystanek, adres albo pinezka';
-// wybór z podpowiedzi zapisuje się w historii (ulicę bez numeru obsługuje samo pole)
+// historia bez przystanków, których nie ma już w rozkładzie (zniknęły albo zmieniły nazwę);
+// bez wczytanego rozkładu (np. arkusz sekcji w Ustawieniach) nie ma czego sprawdzić ani szukać
+const liveHistory = () => S.history.filter((h) => h.k !== 'stop' || !TT || TT.groupByName.has(h.id));
+// przyjęty wybór z podpowiedzi zapisuje się w historii; onPick zwraca false, gdy go odrzuca
+// (ulicę bez numeru obsługuje samo pole)
 function searchOpts(onPick) {
   return {
-    getHistory: () => S.history, getPlaces: () => S.places, getAddr: () => ADDR,
-    stopsFor: (q, n) => TT.searchGroups(q, n), addrState, ensureAddr,
-    onPick: (s) => { S = { ...S, history: recordUse(S.history, s, Date.now()) }; save(); onPick(s); },
+    getHistory: liveHistory, getPlaces: () => S.places, getAddr: () => ADDR,
+    stopsFor: (q, n) => (TT ? TT.searchGroups(q, n) : []), addrState, ensureAddr,
+    onPick: (s) => {
+      if (onPick(s) === false) return;
+      S = { ...S, history: recordUse(S.history, s, Date.now()) }; save();
+    },
     onForget: (k, id) => { S = { ...S, history: forget(S.history, k, id) }; save(); },
   };
 }
@@ -584,7 +591,7 @@ function viewStops() {
   const nd = needsData(); if (nd) return nd;
   const html = `<label class="field"><input type="search" id="stop-q" placeholder="${SEARCH_PH}" aria-label="Szukaj" autocomplete="off" enterkeyhint="search"></label>
     <div class="sg" id="stop-res" hidden></div>
-    ${S.history.length ? '' : '<p class="hint">Wpisz nazwę – wielkość liter i polskie znaki nie mają znaczenia.</p>'}`;
+    ${liveHistory().length ? '' : '<p class="hint">Wpisz nazwę – wielkość liter i polskie znaki nie mają znaczenia.</p>'}`;
   return {
     html, title: 'Szukaj',
     after: (root) => { mountSearch($('#stop-q', root), $('#stop-res', root), searchOpts(pickFromSearch)).refresh(); },
@@ -629,7 +636,7 @@ function viewStop(name) {
       const inp = $('#stop-to', root);
       const out = $('#stop-to-res', root);
       mountSearch(inp, out, searchOpts((s) => {
-        if (s.k === 'stop' && s.id === name) { toast('Start i cel są takie same'); return; }
+        if (s.k === 'stop' && s.id === name) { toast('Start i cel są takie same'); return false; }
         stopUi.to = epOf(s); inp.value = s.label; out.hidden = true;
         refreshLive();
       }));
@@ -1017,6 +1024,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'history-clear') {
     if (!confirm('Wyczyścić historię wyszukiwania?')) return;
     S = { ...S, history: [] }; save(); render(); toast('Wyczyszczono historię wyszukiwania');
+    return;
   }
 });
 $('#back').addEventListener('click', () => { location.hash = $('#back').dataset.to || '#/'; });
