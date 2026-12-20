@@ -1,6 +1,7 @@
 // Odjazdy Poznań – stan użytkownika (localStorage – tylko na tym urządzeniu): domyślne ustawienia
 // i sprawdzanie danych wczytanych z pamięci lub z pliku ustawień. Bez DOM.
 import { clamp } from './util.js';
+import { trimHistory } from './search.js';
 
 export const DEFAULT_SETTINGS = {
   speed: 80,        // m/min (ok. 4,8 km/h)
@@ -24,9 +25,39 @@ export function validEp(ep) {
   if (ep.type === 'gps') return true;
   if (ep.type === 'place') return isStr(ep.id);
   if (ep.type === 'stop') return isStr(ep.name);
+  if (ep.type === 'point') return validPos(ep) && validLabel(ep.label);
   return false;
 }
-// nowMs – na razie nieużywany (zarezerwowany dla danych z datą, np. historii wyszukiwania)
+const HIST_KINDS = ['stop', 'place', 'addr'];
+const MAX_LABEL = 60;
+const MIGRATED_STEP_MS = 60000; // odstęp między przeniesionymi „Ostatnimi”, żeby zachować ich kolejność
+const validPos = (p) => isNum(p.lat) && isNum(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
+const validLabel = (x) => typeof x === 'string' && x.trim().length > 0;
+
+function cleanHistoryItem(h) {
+  if (!h || !HIST_KINDS.includes(h.k) || !isStr(h.id) || !validLabel(h.label)) return null;
+  const t = (Array.isArray(h.t) ? h.t : []).filter(isNum);
+  if (!t.length) return null;
+  const item = { k: h.k, id: h.id, label: h.label.trim().slice(0, MAX_LABEL), t };
+  if (validPos(h)) { item.lat = h.lat; item.lon = h.lon; }
+  return item;
+}
+// Scala powtórzone k+id (czasy od najnowszego), zachowując kolejność pierwszego wystąpienia.
+function mergeHistory(items) {
+  const byKey = new Map();
+  for (const it of items) {
+    const key = `${it.k}|${it.id}`;
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? { ...prev, t: [...prev.t, ...it.t] } : it);
+  }
+  return [...byKey.values()].map((it) => ({ ...it, t: [...it.t].sort((a, b) => b - a) }));
+}
+function normalizeHistory(s, nowMs) {
+  if (Array.isArray(s.history)) return trimHistory(mergeHistory(s.history.map(cleanHistoryItem).filter(Boolean)), nowMs);
+  if (!Array.isArray(s.recent)) return [];
+  const old = s.recent.filter(isStr).map((name, i) => ({ k: 'stop', id: name, label: name.slice(0, MAX_LABEL), t: [nowMs - i * MIGRATED_STEP_MS] }));
+  return trimHistory(mergeHistory(old), nowMs);
+}
 export function normalizeState(raw, nowMs = Date.now()) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const places = (Array.isArray(s.places) ? s.places : []).filter((p) => p && isStr(p.id) && isStr(p.name)
@@ -52,7 +83,7 @@ export function normalizeState(raw, nowMs = Date.now()) {
   if (!['auto', 'dark', 'light'].includes(settings.theme)) settings.theme = 'auto';
   return {
     places, sections, settings,
-    recent: (Array.isArray(s.recent) ? s.recent : []).filter((x) => isStr(x)).slice(0, 8),
+    history: normalizeHistory(s, nowMs),
     nearby: s.nearby && typeof s.nearby === 'object' ? { src: isStr(s.nearby.src) ? s.nearby.src : 'gps', r: clamp(+s.nearby.r || 400, 100, 2000) } : { src: 'gps', r: 400 },
   };
 }

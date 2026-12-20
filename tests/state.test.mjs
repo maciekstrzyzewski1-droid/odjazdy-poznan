@@ -19,3 +19,54 @@ test('normalizeState: „Pieszo” domyślnie włączone, wyłączenie się zapa
   assert.equal(normalizeState(null).settings.walk, true);
   assert.equal(normalizeState({ settings: { walk: false } }).settings.walk, false);
 });
+
+const SEC = { id: 's1', name: 'Do domu', from: { type: 'gps' } };
+test('normalizeState: stare „recent” zamienia się w historię przystanków (bez klucza recent)', () => {
+  const s = normalizeState({ recent: ['Rondo Kaponiera', 'Most Teatralny'] }, 1_000_000);
+  assert.equal(s.history.length, 2);
+  assert.equal(s.history[0].id, 'Rondo Kaponiera');
+  assert.equal(s.history[0].k, 'stop');
+  assert.ok(s.history[0].t[0] > s.history[1].t[0]);
+  assert.equal('recent' in s, false);
+});
+test('normalizeState: istniejąca historia wygrywa z recent, brak obu daje pustą historię', () => {
+  const h = [{ k: 'stop', id: 'A', label: 'A', t: [5] }];
+  assert.deepEqual(normalizeState({ history: h, recent: ['B'] }, 9).history, h);
+  assert.deepEqual(normalizeState({ history: [], recent: ['B'] }, 9).history, []);
+  assert.deepEqual(normalizeState(null).history, []);
+});
+test('normalizeState: cel „point” – poprawny zostaje, z pustą etykietą odrzucony', () => {
+  const to = { type: 'point', lat: 52.4, lon: 16.9, label: 'Półwiejska 42' };
+  assert.deepEqual(normalizeState({ sections: [{ ...SEC, to }] }).sections[0].to, to);
+  assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, label: '' } }] }).sections.length, 0);
+  assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, label: '   ' } }] }).sections.length, 0);
+  assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, lat: 95 } }] }).sections.length, 0);
+  assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, lon: NaN } }] }).sections.length, 0);
+});
+test('normalizeState: walidacja wpisów historii', () => {
+  const long = 'x'.repeat(80);
+  const s = normalizeState({ history: [
+    { k: 'zly', id: 'x', label: 'x', t: [1] },
+    { k: 'stop', id: '', label: 'x', t: [1] },
+    { k: 'stop', id: 'x', label: '  ', t: [1] },
+    { k: 'stop', id: 'x', label: 'x', t: [] },
+    { k: 'stop', id: 'x', label: 'x', t: ['a'] },
+    { k: 'addr', id: 'a|1', label: `  ${long}  `, lat: 52.4, lon: 16.9, t: [3, 2, NaN] },
+    { k: 'addr', id: 'b|1', label: 'b', lat: 99, lon: 16.9, t: [3] },
+    { k: 'place', id: 'p', label: 'P', t: [4] },
+  ] }, 10);
+  assert.deepEqual(s.history.map((h) => h.id), ['a|1', 'b|1', 'p']);
+  assert.equal(s.history[0].label.length, 60);
+  assert.deepEqual(s.history[0].t, [3, 2]);
+  assert.equal('lat' in s.history[1], false);
+});
+test('normalizeState: scala duplikaty k+id i przycina do 30 czasów i 200 pozycji', () => {
+  const dup = normalizeState({ history: [
+    { k: 'stop', id: 'A', label: 'A', t: [5, 1] }, { k: 'stop', id: 'A', label: 'A', t: [9, 3] }] }, 100);
+  assert.equal(dup.history.length, 1);
+  assert.deepEqual(dup.history[0].t, [9, 5, 3, 1]);
+  const many = Array.from({ length: 250 }, (_, i) => ({ k: 'stop', id: `s${i}`, label: `s${i}`, t: [1000 + i] }));
+  assert.equal(normalizeState({ history: many }, 2000).history.length, 200);
+  const t = Array.from({ length: 40 }, (_, i) => 100 - i);
+  assert.equal(normalizeState({ history: [{ k: 'stop', id: 'A', label: 'A', t }] }, 200).history[0].t.length, 30);
+});

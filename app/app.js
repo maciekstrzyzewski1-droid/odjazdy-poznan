@@ -4,6 +4,7 @@ import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions,
 import { esc, uid, fmtDist, postOf, isTram, badge } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
 import { rowKey, rowHtml, walkRowHtml } from './rows.js';
+import { recordUse, topHistory } from './search.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -187,6 +188,7 @@ function epLabel(ep) {
   if (!ep) return '—';
   if (ep.type === 'gps') return 'Moja lokalizacja';
   if (ep.type === 'place') return placeById(ep.id)?.name || '(usunięte miejsce)';
+  if (ep.type === 'point') return ep.label;
   return ep.name;
 }
 // -> { stops:[{i,dist,walk}], lat, lon } | { pending } | { error }
@@ -202,6 +204,8 @@ function areaFor(ep, radius) {
     startGps();
     if (!GPS.pos) return GPS.err ? { error: GPS.err } : { pending: 'Ustalam Twoją lokalizację…' };
     pt = GPS.pos;
+  } else if (ep.type === 'point') {
+    pt = ep;
   } else {
     pt = placeById(ep.id);
     if (!pt) return { error: 'To miejsce zostało usunięte – popraw sekcję.' };
@@ -533,9 +537,11 @@ function viewNearby() {
 }
 
 // ---------- Przystanki ----------
+const RECENT_STOPS = 8; // ile „Ostatnich” przystanków na zakładce Przystanki
 function viewStops() {
   const nd = needsData(); if (nd) return nd;
-  const recent = S.recent.filter((n) => TT.groupByName.has(n));
+  const stopHist = S.history.filter((h) => h.k === 'stop' && TT.groupByName.has(h.id));
+  const recent = topHistory(stopHist, Date.now(), RECENT_STOPS).map((h) => h.id);
   const html = `<label class="field"><span>Szukaj przystanku</span>
       <input type="search" id="stop-q" placeholder="np. Rondo Kaponiera, Most Teatralny" autocomplete="off" enterkeyhint="search"></label>
     <ul class="list" id="stop-res" hidden></ul>
@@ -568,7 +574,7 @@ function viewStop(name) {
   const g = TT.groupByName.get(name);
   if (!g) return { html: '<div class="empty"><p>Nie znaleziono przystanku.</p></div>', back: '#/stops' };
   if (stopUi.name !== name) { stopUi.name = name; stopUi.posts = new Set(); stopUi.to = null; }
-  S.recent = [name, ...S.recent.filter((n) => n !== name)].slice(0, 8); save();
+  S = { ...S, history: recordUse(S.history, { k: 'stop', id: name, label: name, lat: g.lat, lon: g.lon }, Date.now()) }; save();
   const posts = g.stops.map((i) => {
     const s = TT.stops[i];
     const hs = new Set();
@@ -838,12 +844,13 @@ function stopPicker(onPick, parentRoot) {
 }
 
 function epOptions(selected, { allowNone = false, allowGps = true } = {}) {
-  const sel = selected ? (selected.type === 'place' ? `place:${selected.id}` : selected.type === 'stop' ? `stop:${selected.name}` : 'gps') : 'none';
+  const sel = selected ? (selected.type === 'place' ? `place:${selected.id}` : selected.type === 'stop' ? `stop:${selected.name}` : selected.type === 'point' ? 'keep' : 'gps') : 'none';
   const o = [];
   if (allowNone) o.push(['none', '— tylko odjazdy (bez celu) —']);
   if (allowGps) o.push(['gps', '📍 Moja lokalizacja']);
   for (const p of S.places) o.push([`place:${p.id}`, p.name]);
   if (selected?.type === 'stop') o.push([`stop:${selected.name}`, `🚏 ${selected.name}`]);
+  if (selected?.type === 'point') o.push(['keep', `📍 ${selected.label}`]);
   o.push(['pick-stop', '🚏 Przystanek…']);
   return o.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 }
@@ -892,7 +899,7 @@ function sectionSheet(id, preset = {}) {
           e.target.value = field === 'to' && !d.to ? 'none' : e.target.querySelector('option[selected]')?.value || 'gps';
           return;
         }
-        d[field] = parseEp(v);
+        if (v !== 'keep') d[field] = parseEp(v); // „keep” – sekcja zostaje przy obecnym punkcie
         rerender();
       });
     }
