@@ -48,9 +48,9 @@ test('pinezka z historii bierze aktualną nazwę i położenie; duplikaty ukryte
 test('przystanek z historii nie dubluje się w przystankach; limit', () => {
   const groups = Array.from({ length: 20 }, (_, i) => ({ name: `Rondo ${i}`, key: `rondo ${i}`, lat: 1, lon: 2 }));
   const stopsFor = (q, n) => Timetable.prototype.searchGroups.call({ groups }, q, n);
-  const h = recordUse([], { k: 'stop', id: 'Rondo 3', label: 'Rondo 3', lat: 1, lon: 2 }, now);
+  const h = recordUse([], { k: 'stop', id: 'Rondo 1', label: 'Rondo 1', lat: 1, lon: 2 }, now);
   const s = suggest('rondo', { ...none, history: h, stopsFor, limit: 6 });
   assert.equal(s.length, 6);
-  assert.equal(s.filter((x) => x.id === 'Rondo 3').length, 1);
+  assert.equal(s.filter((x) => x.id === 'Rondo 1').length, 1);
   assert.equal(s[0].hist, true);
 });

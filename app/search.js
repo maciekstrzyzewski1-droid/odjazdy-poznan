@@ -46,6 +46,13 @@ export function recordUse(history, { k, id, label, lat, lon }, nowMs) {
   return trimHistory([item, ...rest], nowMs);
 }
 
+/**
+ * Usuwa pozycję z historii (nowa tablica, nic nie mutuje).
+ * @param {HistoryItem[]} history
+ * @param {string} k rodzaj pozycji
+ * @param {string} id identyfikator pozycji
+ * @returns {HistoryItem[]}
+ */
 export function forget(history, k, id) {
   return history.filter((h) => !(h.k === k && h.id === id));
 }
@@ -100,11 +107,11 @@ export function suggest(q, { history, places, stopsFor, addr, nowMs, limit = SUG
   for (const p of places) {
     if (wordsMatch(p.name, words)) add({ k: 'place', id: p.id, label: p.name, sub: SUB.place, lat: p.lat, lon: p.lon, hist: false });
   }
-  for (const g of stopsFor(q, Math.max(0, limit - out.length))) {
+  for (const g of stopsFor(q, limit)) {
     add({ k: 'stop', id: g.name, label: g.name, sub: SUB.stop, lat: g.lat, lon: g.lon, hist: false });
   }
   if (addr && out.length < limit) {
-    for (const a of searchAddr(addr, words, limit - out.length)) {
+    for (const a of searchAddr(addr, words, limit)) {
       add(a.kind === 'street'
         ? { k: 'street', id: a.name, label: a.name, sub: SUB.street, lat: a.lat, lon: a.lon, hist: false }
         : { k: 'addr', id: `${a.name}|${a.hn}`, label: a.label, sub: SUB.addr, lat: a.lat, lon: a.lon, hist: false });
