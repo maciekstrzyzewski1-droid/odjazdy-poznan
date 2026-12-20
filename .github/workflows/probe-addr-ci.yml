@@ -1,0 +1,46 @@
+# Tymczasowa próba kroków adresów z deploy.yml (bez publikacji). Usuwana zaraz po sprawdzeniu.
+name: Próba kroku adresów (tymczasowa)
+
+on:
+  push:
+    branches: [feat/pinezki]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Pobierz i przetwórz rozkład
+        run: node scripts/build-data.mjs
+      - name: Pamięć adresów – odczyt
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: .cache/addr
+          key: addr-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: addr-
+      - name: Adresy Poznania (PRG, najwyżej raz w tygodniu)
+        id: addr
+        continue-on-error: true
+        timeout-minutes: 20
+        run: node scripts/build-addr.mjs
+      - name: Pamięć adresów – zapis nowej kopii
+        if: steps.addr.outputs.fresh == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: .cache/addr
+          key: addr-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Testy
+        run: node --test "tests/*.test.mjs"
+      - name: Wynik
+        run: |
+          echo "fresh=${{ steps.addr.outputs.fresh }}"
+          ls -la app/data .cache/addr || true
+          cat app/data/meta.json
