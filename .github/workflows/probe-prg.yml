@@ -1,0 +1,38 @@
+# Tymczasowa próba (plan, Task 4): czy usługa WFS GUGiK (PRG) odpowiada serwerom GitHuba.
+# Plik zostanie usunięty zaraz po odczytaniu wyniku.
+name: Próba PRG (tymczasowa)
+
+on:
+  push:
+    branches: [feat/pinezki]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    env:
+      BASE: 'https://mapy.geoportal.gov.pl/wss/ext/wfs/KrajowaIntegracjaNumeracjiAdresowej?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=adresyUlice:A07_Punkty_adresowe&CQL_FILTER=ID_GMINY%3D%273064011%27'
+    steps:
+      - name: Liczba punktów (RESULTTYPE=hits)
+        run: |
+          set +e
+          curl -sS --max-time 120 -o hits.xml -w '%{http_code} %{time_total}s %{size_download}B\n' "$BASE&RESULTTYPE=hits"
+          head -c 1500 hits.xml; echo
+      - name: Dwa punkty z PROPERTYNAME
+        run: |
+          set +e
+          curl -sS --max-time 120 -o two-prop.xml -w '%{http_code} %{time_total}s %{size_download}B\n' "$BASE&COUNT=2&SRSNAME=urn:ogc:def:crs:EPSG::4326&PROPERTYNAME=adresyUlice:NAZWA_ULICY,adresyUlice:NUMER_PORZADKOWY,adresyUlice:ID_IIP,adresyUlice:GEOMETRIA"
+          head -c 4000 two-prop.xml; echo
+      - name: Dwa punkty bez PROPERTYNAME (porównanie rozmiaru)
+        run: |
+          set +e
+          curl -sS --max-time 120 -o two-full.xml -w '%{http_code} %{time_total}s %{size_download}B\n' "$BASE&COUNT=2&SRSNAME=urn:ogc:def:crs:EPSG::4326"
+          head -c 6000 two-full.xml; echo
+      - name: Strona 5000 punktów z PROPERTYNAME (czas i rozmiar)
+        run: |
+          set +e
+          curl -sS --max-time 120 -o page.xml -w '%{http_code} %{time_total}s %{size_download}B\n' "$BASE&COUNT=5000&STARTINDEX=0&SRSNAME=urn:ogc:def:crs:EPSG::4326&PROPERTYNAME=adresyUlice:NAZWA_ULICY,adresyUlice:NUMER_PORZADKOWY,adresyUlice:ID_IIP,adresyUlice:GEOMETRIA"
+          grep -o '<wfs:member>' page.xml | wc -l
+          grep -o 'numberMatched="[0-9]*"' page.xml | head -1
