@@ -20,12 +20,18 @@ export const DEFAULT_SETTINGS = {
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const isStr = (x) => typeof x === 'string' && x.length > 0 && x.length < 200;
+/**
+ * Czy punkt startu/celu ma poprawny kształt: gps; place z id; stop z nazwą;
+ * point z lat/lon w zakresie i etykietą 1–60 znaków po przycięciu.
+ * @param {unknown} ep
+ * @returns {boolean}
+ */
 export function validEp(ep) {
   if (!ep || typeof ep !== 'object') return false;
   if (ep.type === 'gps') return true;
   if (ep.type === 'place') return isStr(ep.id);
   if (ep.type === 'stop') return isStr(ep.name);
-  if (ep.type === 'point') return validPos(ep) && validLabel(ep.label);
+  if (ep.type === 'point') return validPos(ep) && validPointLabel(ep.label);
   return false;
 }
 const HIST_KINDS = ['stop', 'place', 'addr'];
@@ -33,16 +39,21 @@ const MAX_LABEL = 60;
 const MIGRATED_STEP_MS = 60000; // odstęp między przeniesionymi „Ostatnimi”, żeby zachować ich kolejność
 const validPos = (p) => isNum(p.lat) && isNum(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
 const validLabel = (x) => typeof x === 'string' && x.trim().length > 0;
+const validPointLabel = (x) => validLabel(x) && x.trim().length <= MAX_LABEL;
+// punkt zapisujemy na nowo: przycięta etykieta, bez obcych pól; pozostałe rodzaje bez zmian
+const cleanEp = (ep) => (ep && ep.type === 'point' ? { type: 'point', lat: ep.lat, lon: ep.lon, label: ep.label.trim() } : ep);
 
 function cleanHistoryItem(h) {
   if (!h || !HIST_KINDS.includes(h.k) || !isStr(h.id) || !validLabel(h.label)) return null;
   const t = (Array.isArray(h.t) ? h.t : []).filter(isNum);
   if (!t.length) return null;
+  // adres w historii działa przed wczytaniem listy adresów tylko dzięki swoim współrzędnym
+  if (h.k === 'addr' && !validPos(h)) return null;
   const item = { k: h.k, id: h.id, label: h.label.trim().slice(0, MAX_LABEL), t };
   if (validPos(h)) { item.lat = h.lat; item.lon = h.lon; }
   return item;
 }
-// Scala powtórzone k+id (czasy od najnowszego), zachowując kolejność pierwszego wystąpienia.
+// Scala powtórzone k+id, zachowując kolejność pierwszego wystąpienia (czasy porządkuje trimHistory).
 function mergeHistory(items) {
   const byKey = new Map();
   for (const it of items) {
@@ -50,7 +61,7 @@ function mergeHistory(items) {
     const prev = byKey.get(key);
     byKey.set(key, prev ? { ...prev, t: [...prev.t, ...it.t] } : it);
   }
-  return [...byKey.values()].map((it) => ({ ...it, t: [...it.t].sort((a, b) => b - a) }));
+  return [...byKey.values()];
 }
 function normalizeHistory(s, nowMs) {
   if (Array.isArray(s.history)) return trimHistory(mergeHistory(s.history.map(cleanHistoryItem).filter(Boolean)), nowMs);
@@ -58,15 +69,21 @@ function normalizeHistory(s, nowMs) {
   const old = s.recent.filter(isStr).map((name, i) => ({ k: 'stop', id: name, label: name.slice(0, MAX_LABEL), t: [nowMs - i * MIGRATED_STEP_MS] }));
   return trimHistory(mergeHistory(old), nowMs);
 }
+/**
+ * Sprawdza i porządkuje stan z pamięci lub z pliku ustawień (złe pozycje odpadają, wartości przycięte do zakresów).
+ * Stare `recent` zamienia w historię przystanków; wynik nie ma już klucza `recent`.
+ * @param {unknown} raw dane z localStorage albo z importu
+ * @param {number} [nowMs] czas „teraz” (ms) dla migracji i przycinania historii
+ * @returns {{places: object[], sections: object[], settings: object, history: import('./search.js').HistoryItem[], nearby: {src: string, r: number}}}
+ */
 export function normalizeState(raw, nowMs = Date.now()) {
   const s = raw && typeof raw === 'object' ? raw : {};
-  const places = (Array.isArray(s.places) ? s.places : []).filter((p) => p && isStr(p.id) && isStr(p.name)
-    && isNum(p.lat) && isNum(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180)
+  const places = (Array.isArray(s.places) ? s.places : []).filter((p) => p && isStr(p.id) && isStr(p.name) && validPos(p))
     .map((p) => ({ id: p.id, name: p.name.slice(0, 60), lat: p.lat, lon: p.lon }));
   const sections = (Array.isArray(s.sections) ? s.sections : []).filter((x) => x && isStr(x.id) && isStr(x.name) && validEp(x.from)
     && (x.to == null || validEp(x.to)))
     .map((x) => ({
-      id: x.id, name: x.name.slice(0, 60), from: x.from, to: x.to || null,
+      id: x.id, name: x.name.slice(0, 60), from: cleanEp(x.from), to: cleanEp(x.to) || null,
       rFrom: clamp(+x.rFrom || 400, 50, 2000), rTo: clamp(+x.rTo || 400, 50, 2000),
       tram: x.tram !== false, bus: x.bus !== false,
       hidden: Array.isArray(x.hidden) ? x.hidden.filter((h) => typeof h === 'string').slice(0, 100) : [],

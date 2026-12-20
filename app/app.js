@@ -861,8 +861,10 @@ function pickTarget(onPick, parentRoot, { title = 'Szukaj' } = {}) {
   setTimeout(() => $('#pt-q', wrap).focus(), 50);
 }
 
+// wartość <option> dla wybranego punktu („keep” – punkt z wyszukiwania zostaje bez zmian)
+const epValue = (ep) => (ep ? ({ place: `place:${ep.id}`, stop: `stop:${ep.name}`, point: 'keep' })[ep.type] ?? 'gps' : 'none');
 function epOptions(selected, { allowNone = false, allowGps = true } = {}) {
-  const sel = selected ? (selected.type === 'place' ? `place:${selected.id}` : selected.type === 'stop' ? `stop:${selected.name}` : selected.type === 'point' ? 'keep' : 'gps') : 'none';
+  const sel = epValue(selected);
   const o = [];
   if (allowNone) o.push(['none', '— tylko odjazdy (bez celu) —']);
   if (allowGps) o.push(['gps', '📍 Moja lokalizacja']);

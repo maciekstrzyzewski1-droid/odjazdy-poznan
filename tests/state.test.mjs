@@ -26,7 +26,8 @@ test('normalizeState: stare „recent” zamienia się w historię przystanków 
   assert.equal(s.history.length, 2);
   assert.equal(s.history[0].id, 'Rondo Kaponiera');
   assert.equal(s.history[0].k, 'stop');
-  assert.ok(s.history[0].t[0] > s.history[1].t[0]);
+  assert.deepEqual(s.history[0].t, [1_000_000]);
+  assert.deepEqual(s.history[1].t, [940_000]);
   assert.equal('recent' in s, false);
 });
 test('normalizeState: istniejąca historia wygrywa z recent, brak obu daje pustą historię', () => {
@@ -43,6 +44,17 @@ test('normalizeState: cel „point” – poprawny zostaje, z pustą etykietą o
   assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, lat: 95 } }] }).sections.length, 0);
   assert.equal(normalizeState({ sections: [{ ...SEC, to: { ...to, lon: NaN } }] }).sections.length, 0);
 });
+test('normalizeState: etykieta celu „point” ma 1–60 znaków po przycięciu; zapis bez spacji i obcych pól', () => {
+  const to = { type: 'point', lat: 52.4, lon: 16.9, label: 'Półwiejska 42' };
+  const keep = (label) => normalizeState({ sections: [{ ...SEC, to: { ...to, label } }] }).sections;
+  assert.equal(keep('y'.repeat(61)).length, 0);
+  assert.equal(keep('y'.repeat(5000)).length, 0);
+  assert.equal(keep('y'.repeat(60))[0].to.label, 'y'.repeat(60));
+  assert.equal(keep(`  ${'y'.repeat(60)}  `)[0].to.label, 'y'.repeat(60));
+  const raw = { ...to, label: '  Półwiejska 42  ', junk: '<b>' };
+  assert.deepEqual(normalizeState({ sections: [{ ...SEC, from: raw, to: null }] }).sections[0].from, to);
+  assert.deepEqual(normalizeState({ sections: [{ ...SEC, to: raw }] }).sections[0].to, to);
+});
 test('normalizeState: walidacja wpisów historii', () => {
   const long = 'x'.repeat(80);
   const s = normalizeState({ history: [
@@ -53,9 +65,12 @@ test('normalizeState: walidacja wpisów historii', () => {
     { k: 'stop', id: 'x', label: 'x', t: ['a'] },
     { k: 'addr', id: 'a|1', label: `  ${long}  `, lat: 52.4, lon: 16.9, t: [3, 2, NaN] },
     { k: 'addr', id: 'b|1', label: 'b', lat: 99, lon: 16.9, t: [3] },
+    { k: 'addr', id: 'c|1', label: 'c', t: [3] },
+    { k: 'stop', id: 'Most', label: 'Most', lat: 99, lon: 16.9, t: [3] },
     { k: 'place', id: 'p', label: 'P', t: [4] },
   ] }, 10);
-  assert.deepEqual(s.history.map((h) => h.id), ['a|1', 'b|1', 'p']);
+  // adres bez poprawnych współrzędnych odpada (adres w historii ma działać przed wczytaniem listy adresów)
+  assert.deepEqual(s.history.map((h) => h.id), ['a|1', 'Most', 'p']);
   assert.equal(s.history[0].label.length, 60);
   assert.deepEqual(s.history[0].t, [3, 2]);
   assert.equal('lat' in s.history[1], false);
