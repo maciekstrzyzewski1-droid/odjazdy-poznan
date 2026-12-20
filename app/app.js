@@ -1,12 +1,13 @@
 // Odjazdy Poznań – interfejs. Dane: ZTM Poznań (GTFS + GTFS-RT). Aplikacja nieoficjalna.
 import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
   pruneTransfers, routeCmp, RT_MAX_ABS_DELAY, walkEstimate, addWalkRow } from './engine.js';
-import { esc, uid, fmtDist, postOf, isTram, badge } from './util.js';
+import { esc, uid, fmtDist, postOf, isTram, badge, plural, mapParams } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
 import { rowKey, rowHtml, walkRowHtml } from './rows.js';
 import { recordUse, forget } from './search.js';
 import { decodeAddr } from './addr.js';
 import { mountSearch } from './search-ui.js';
+import { addPlace, updatePlace, removePlace, nextColor, swatchesHtml } from './pins.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -329,13 +330,16 @@ function runQuery(q, now, windowMin) {
 // ======================================================================
 const expanded = new Set(); // klucze rozwiniętych wierszy (rowKey)
 let LIVE = new Map();
+let ON_REFRESH = []; // funkcje widoku wołane przy każdym odświeżeniu (np. kropka GPS na mapie); czyszczone w render()
 function live(key, fn) { LIVE.set(key, fn); return `<div data-live="${esc(key)}">${safe(fn)}</div>`; }
 function safe(fn) { try { return fn(); } catch (e) { console.error(e); return `<div class="banner err">Błąd: ${esc(e.message)}</div>`; } }
+function onRefresh(fn) { ON_REFRESH.push(fn); }
 function refreshLive() {
   for (const el of document.querySelectorAll('[data-live]')) {
     const fn = LIVE.get(el.dataset.live);
     if (fn) el.innerHTML = safe(fn);
   }
+  for (const fn of ON_REFRESH) safe(fn);
   renderStatus();
 }
 function renderStatus() {
@@ -362,6 +366,7 @@ function dataBanner() {
 const ROUTES = [
   [/^#?\/?$/, () => viewHome(), 'home'],
   [/^#\/s\/([\w-]+)$/, (m) => viewSection(m[1]), 'home'],
+  [/^#\/map(?:\/([^?]*))?(?:\?(.*))?$/, (m) => viewMapPlaceholder(mapParams(m[1], m[2])), 'map'],
   [/^#\/nearby$/, () => viewNearby(), 'nearby'],
   [/^#\/stops$/, () => viewStops(), 'stops'],
   [/^#\/stop\/(.+)$/, (m) => { let n; try { n = decodeURIComponent(m[1]); } catch { n = m[1]; } return viewStop(n); }, 'stops'],
@@ -369,8 +374,16 @@ const ROUTES = [
   [/^#\/about$/, () => viewAbout(), 'settings'],
 ];
 let currentTab = 'home';
+let viewCleanup = null; // funkcja zwrócona przez out.after(view) – sprzątanie widoku (np. mapy) przed następnym render()
+function cleanupView() {
+  const fn = viewCleanup;
+  viewCleanup = null;
+  if (fn) safe(fn);
+}
 function render() {
+  cleanupView();
   LIVE = new Map();
+  ON_REFRESH = [];
   const h = location.hash || '#/';
   let out = null;
   for (const [re, fn, tab] of ROUTES) {
@@ -385,8 +398,12 @@ function render() {
     if (a.dataset.tab === currentTab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   const view = $('#view');
+  view.classList.toggle('full', out.full === true);
   view.innerHTML = out.html;
-  if (out.after) out.after(view);
+  if (out.after) {
+    const cleanup = out.after(view);
+    if (typeof cleanup === 'function') viewCleanup = cleanup;
+  }
   // lokalizacja tylko tam, gdzie potrzebna (oszczędzanie baterii)
   if (!out.gps) stopGps();
   renderStatus();
@@ -401,6 +418,9 @@ function needsData() {
 }
 
 // ---------- Strona główna: sekcje ----------
+// kropka w kolorze miejsca (klasy .c-<kolor> w style.css); przy sekcji – tylko gdy celem jest miejsce
+const colorDot = (place) => (place ? `<span class="cdot c-${esc(place.color)}" aria-hidden="true"></span>` : '');
+const sectionDot = (sec) => (sec.to?.type === 'place' ? colorDot(placeById(sec.to.id)) : '');
 function sectionSub(sec) {
   const a = `${esc(epLabel(sec.from))}${sec.from.type !== 'stop' ? ` (${fmtDist(sec.rFrom)})` : ''}`;
   if (!sec.to) return `odjazdy: ${a}`;
@@ -446,13 +466,14 @@ function viewHome() {
     <div class="card-f"><span></span><a class="link" href="#/nearby">Otwórz →</a></div></div>`;
   } else {
     for (const sec of S.sections) {
-      html += `<section class="card"><div class="card-h"><div class="t"><h2>${esc(sec.name)}</h2><div class="sub">${sectionSub(sec)}</div></div>
+      html += `<section class="card"><div class="card-h"><div class="t"><h2>${sectionDot(sec)}${esc(sec.name)}</h2><div class="sub">${sectionSub(sec)}</div></div>
         <button class="icon-btn" data-act="section-edit" data-id="${esc(sec.id)}" aria-label="Edytuj sekcję">✎</button></div>
         ${live(`home-${sec.id}`, () => {
           const now = Date.now();
           const res = runQuery(sec, now, Math.min(S.settings.window, 120));
+          const n = res.rows ? ridesCount(res.rows) : 0;
           return resultsHtml(res, now, { limit: 4, compact: true })
-            + (res.rows ? `<div class="card-f"><span>${ridesCount(res.rows)} kursów w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
+            + (res.rows ? `<div class="card-f"><span>${n} ${plural(n, 'kurs', 'kursy', 'kursów')} w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
         })}
       </section>`;
     }
@@ -530,6 +551,11 @@ function viewSection(id) {
     <button class="btn block" data-act="more" data-id="${esc(sec.id)}">Pokaż kolejną godzinę</button>
     ${footHtml()}`;
   return { html, title: esc(sec.name), back: '#/', gps: sec.from.type === 'gps' };
+}
+
+// ---------- Mapa: na razie pusty kontener; trasa podaje już params = { placeId?, pt? } (mapParams) dla widoku mapy ----------
+function viewMapPlaceholder() {
+  return { html: '<div class="mapfull"></div>', title: 'Mapa', full: true };
 }
 
 // ---------- W pobliżu ----------
@@ -648,9 +674,9 @@ function viewStop(name) {
 // ---------- Ustawienia ----------
 function viewSettings() {
   const st = S.settings;
-  const placeRows = S.places.map((p) => `<li class="tap" data-act="place-edit" data-id="${esc(p.id)}"><div class="grow"><div class="name">${esc(p.name)}</div>
+  const placeRows = S.places.map((p) => `<li class="tap" data-act="place-edit" data-id="${esc(p.id)}"><div class="grow"><div class="name">${colorDot(p)}${esc(p.name)}</div>
       <div class="sub">${TT ? `${TT.nearStops(p.lat, p.lon, st.radius).length} słupków w promieniu ${fmtDist(st.radius)}` : ''}</div></div><span>✎</span></li>`).join('');
-  const secRows = S.sections.map((s, ix) => `<li><div class="grow tap" data-act="section-edit" data-id="${esc(s.id)}"><div class="name">${esc(s.name)}</div><div class="sub">${sectionSub(s)}</div></div>
+  const secRows = S.sections.map((s, ix) => `<li><div class="grow tap" data-act="section-edit" data-id="${esc(s.id)}"><div class="name">${sectionDot(s)}${esc(s.name)}</div><div class="sub">${sectionSub(s)}</div></div>
       <button class="icon-btn" data-act="sec-up" data-id="${esc(s.id)}" aria-label="W górę" ${ix === 0 ? 'disabled' : ''}>↑</button></li>`).join('');
   const rtState = () => (!S.settings.rt ? 'wyłączone' : !rtUrl() ? 'brak adresu pośrednika' : rtFresh() ? `działa (${RT.data.count} kursów, ${fmtHM(RT.fetchedAt)})` : RT.error ? `błąd: ${esc(RT.error)}` : 'łączę…');
   const html = `
@@ -707,7 +733,7 @@ function viewSettings() {
       <li><label class="check" style="padding:0"><input type="checkbox" data-set="gpsOk" ${st.gpsOk ? 'checked' : ''}> Zgoda na użycie lokalizacji w sekcjach „Moja lokalizacja”</label></li></ul>
 
     <h3 class="sec">Historia wyszukiwania</h3>
-    <div class="card" style="padding:14px"><div class="hint">${S.history.length} pozycji</div>
+    <div class="card" style="padding:14px"><div class="hint">${S.history.length} ${plural(S.history.length, 'pozycja', 'pozycje', 'pozycji')}</div>
       <div class="btns" style="margin-top:12px"><button class="btn" data-act="history-clear"${S.history.length ? '' : ' disabled'}>Wyczyść historię wyszukiwania</button></div>
     </div>
 
@@ -757,10 +783,11 @@ function loadLeaflet() {
 
 function placeSheet(id, preset = {}) {
   const p = id ? placeById(id) : null;
-  const st = { name: p?.name || preset.name || '', lat: p?.lat ?? preset.lat ?? null, lon: p?.lon ?? preset.lon ?? null };
+  const st = { name: p?.name || preset.name || '', lat: p?.lat ?? preset.lat ?? null, lon: p?.lon ?? preset.lon ?? null, color: p?.color || nextColor(S.places) };
   const r = S.settings.radius;
   openSheet(`<h2>${p ? 'Edytuj miejsce' : 'Nowe miejsce'}</h2>
     <label class="field"><span>Nazwa</span><input type="text" id="pl-name" maxlength="60" value="${esc(st.name)}" placeholder="np. Praca, UEP, Dom"></label>
+    <div class="field"><span id="pl-color-l">Kolor</span>${swatchesHtml(st.color, 'pl-color-l')}</div>
     <div class="btns" style="margin-bottom:10px">
       <button class="btn" id="pl-gps">📍 Moja lokalizacja</button>
       <button class="btn" id="pl-stop">🔎 Szukaj</button>
@@ -809,17 +836,25 @@ function placeSheet(id, preset = {}) {
       update();
     }).catch((e) => { $('#pl-map', root).innerHTML = `<div class="empty"><p>${esc(e.message)}. Użyj lokalizacji albo wyszukiwania.</p></div>`; });
     update();
+    $('.swatches', root).addEventListener('click', (e) => {
+      const sw = e.target.closest('[data-color]');
+      if (!sw) return;
+      st.color = sw.dataset.color;
+      for (const b of root.querySelectorAll('.swatches [data-color]')) b.setAttribute('aria-checked', String(b === sw));
+    });
     $('#pl-gps', root).addEventListener('click', async (ev) => {
       ev.currentTarget.disabled = true;
-      try { const pos = await getPositionOnce(); S.settings.gpsOk = true; save(); st.lat = pos.lat; st.lon = pos.lon; update(); center(17); if (pos.acc > 100) toast(`Dokładność tylko ±${Math.round(pos.acc)} m – popraw punkt na mapie`); }
+      try { const pos = await getPositionOnce(); S = { ...S, settings: { ...S.settings, gpsOk: true } }; save(); st.lat = pos.lat; st.lon = pos.lon; update(); center(17); if (pos.acc > 100) toast(`Dokładność tylko ±${Math.round(pos.acc)} m – popraw punkt na mapie`); }
       catch (e) { toast(e.message); }
       finally { ev.currentTarget.disabled = false; }
     });
     $('#pl-stop', root).addEventListener('click', () => {
       pickTarget((s) => {
+        // arkusz można otworzyć z Ustawień, zanim wczyta się rozkład – wtedy przystanku nie ma skąd wziąć
+        if (s.k === 'stop' && !TT) { toast('Rozkład jeszcze się wczytuje – spróbuj za chwilę'); return false; }
         // przystanek z historii przeniesionej ze starych „Ostatnich” nie ma współrzędnych – bierzemy je z rozkładu
         const pos = s.k === 'stop' ? TT.groupByName.get(s.id) : s;
-        if (pos?.lat == null) { toast('Nie ma już tego przystanku w rozkładzie'); return; }
+        if (pos?.lat == null) { toast('Nie ma już tego przystanku w rozkładzie'); return false; }
         st.lat = pos.lat; st.lon = pos.lon;
         const nameInp = $('#pl-name', root);
         if (!nameInp.value.trim()) nameInp.value = s.label;
@@ -827,25 +862,19 @@ function placeSheet(id, preset = {}) {
       }, root, { title: 'Szukaj' });
     });
     $('#pl-del', root)?.addEventListener('click', () => {
-      const used = S.sections.filter((s) => s.from.id === id || s.to?.id === id);
+      const next = removePlace(S, id);
+      const used = S.sections.filter((s) => !next.sections.includes(s)); // sekcje, które znikną razem z miejscem
       const msg = used.length ? `Usunąć „${p.name}”? Używają go sekcje: ${used.map((s) => s.name).join(', ')} – zostaną też usunięte.` : `Usunąć „${p.name}”?`;
       if (!confirm(msg)) return;
-      S.places = S.places.filter((x) => x.id !== id);
-      S.sections = S.sections.filter((s) => !used.includes(s));
-      save(); closeSheet(); render();
+      S = next; save(); closeSheet(); render();
     });
     $('#pl-save', root).addEventListener('click', () => {
       const name = $('#pl-name', root).value.trim();
       if (!name) { toast('Podaj nazwę miejsca'); return; }
       if (st.lat == null) { toast('Wskaż miejsce na mapie, lokalizacją albo wyszukiwaniem'); return; }
-      if (p) Object.assign(p, { name, lat: st.lat, lon: st.lon });
-      else {
-        const np = { id: uid(), name, lat: st.lat, lon: st.lon };
-        S.places.push(np);
-        if ($('#pl-mksec', root)?.checked) {
-          S.sections.push({ id: uid(), name: `→ ${name}`, from: { type: 'gps' }, to: { type: 'place', id: np.id }, rFrom: S.settings.radius, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep' });
-        }
-      }
+      const fields = { name, lat: st.lat, lon: st.lon, color: st.color };
+      S = p ? updatePlace(S, p.id, fields)
+        : addPlace(S, { id: uid(), ...fields }, { withSection: !!$('#pl-mksec', root)?.checked, sectionId: uid() });
       save(); closeSheet(); render(); toast('Zapisano');
     });
     return () => { if (map) map.remove(); };
@@ -862,7 +891,8 @@ function pickTarget(onPick, parentRoot, { title = 'Szukaj' } = {}) {
     <div class="sg pt-res" id="pt-res" hidden></div><button class="btn block" id="pt-x" style="margin-top:12px">Anuluj</button></div>`;
   (parentRoot?.closest('#sheet-root') || document.body).appendChild(wrap);
   const close = () => { search.destroy(); wrap.remove(); };
-  const search = mountSearch($('#pt-q', wrap), $('#pt-res', wrap), searchOpts((s) => { close(); onPick(s); }));
+  // wynik onPick przechodzi dalej: false (wybór odrzucony) nie zapisuje się w historii
+  const search = mountSearch($('#pt-q', wrap), $('#pt-res', wrap), searchOpts((s) => { close(); return onPick(s); }));
   $('#pt-x', wrap).addEventListener('click', close);
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
   setTimeout(() => $('#pt-q', wrap).focus(), 50);
@@ -1082,6 +1112,7 @@ function applyTheme() {
 function safeRender() {
   try { render(); } catch (e) {
     console.error(e);
+    $('#view').classList.remove('full');
     $('#view').innerHTML = `<div class="banner err">Błąd widoku: ${esc(e.message)}</div><a class="link" href="#/">Strona główna</a>`;
   }
 }

@@ -1,5 +1,5 @@
-// Odjazdy Poznań – pinezki: kolory i niemutujące operacje na miejscach, sekcjach i historii. Bez DOM.
-import { PIN_COLORS, DEFAULT_PIN_COLOR } from './util.js';
+// Odjazdy Poznań – pinezki: kolory (z rzędem próbek jako HTML) i niemutujące operacje na miejscach, sekcjach i historii. Bez DOM.
+import { esc, PIN_COLORS, PIN_COLOR_NAMES, DEFAULT_PIN_COLOR } from './util.js';
 
 const isPlaceEp = (ep, id) => !!ep && ep.type === 'place' && ep.id === id;
 const isGpsToPin = (x, id) => !!x.from && x.from.type === 'gps' && isPlaceEp(x.to, id);
@@ -34,6 +34,18 @@ export function pinName({ nearestAddrLabel, nearestStopName, count }) {
   if (nearestAddrLabel) return nearestAddrLabel;
   if (nearestStopName) return `przy: ${nearestStopName}`;
   return `Pinezka ${count + 1}`;
+}
+
+/**
+ * Rząd próbek koloru (HTML): radiogroup z przyciskiem na każdy kolor (klasa .c-<klucz>, polska nazwa w aria-label).
+ * Wybór obsługuje widok (kliknięcie [data-color] → aria-checked); Enter i spacja działają, bo to przyciski.
+ * @param {string} selected klucz zaznaczonego koloru
+ * @param {string} labelId id elementu z podpisem grupy
+ * @returns {string}
+ */
+export function swatchesHtml(selected, labelId) {
+  const buttons = PIN_COLORS.map(([k]) => `<button type="button" class="sw c-${k}" role="radio" aria-checked="${k === selected}" aria-label="${PIN_COLOR_NAMES[k]}" data-color="${k}"></button>`);
+  return `<div class="swatches" role="radiogroup" aria-labelledby="${esc(labelId)}">${buttons.join('')}</div>`;
 }
 
 /** Czy miejsce ma sekcję „Moja lokalizacja → to miejsce”. */

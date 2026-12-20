@@ -7,6 +7,7 @@ import { readZip } from '../scripts/lib/zip.mjs';
 import {
   serviceBase, warsawYmd, fmtHM, ymdAdd, warsawOffsetMin, normalize, decodeTripUpdates, applyRt, dedupeTrips, markWorse, distM,
 } from '../app/engine.js';
+import { plural, mapParams } from '../app/util.js';
 
 test('CSV: cudzysłowy, przecinki, "" i BOM, CRLF', () => {
   const { header, rows } = parseCsv('﻿a,b,c\r\n1,"x, y","he said ""hi"""\r\n2,,"multi\nline"\n');
@@ -152,4 +153,24 @@ test('markWorse: najszybsza i wolniejsze opcje', () => {
   assert.equal(b.best, true);
   assert.equal(a.worse, b);
   assert.equal(c.worse, null);
+});
+
+test('plural: polska odmiana po liczebniku (1 kurs, 2–4 kursy bez 12–14, reszta kursów)', () => {
+  const f = (n) => plural(n, 'kurs', 'kursy', 'kursów');
+  assert.deepEqual([1, 2, 4, 5, 12, 14, 22, 25, 0].map(f), ['kurs', 'kursy', 'kursy', 'kursów', 'kursów', 'kursów', 'kursy', 'kursów', 'kursów']);
+  assert.deepEqual([3, 11, 13, 21, 23, 102, 111, 112, 124].map(f), ['kursy', 'kursów', 'kursów', 'kursów', 'kursy', 'kursy', 'kursów', 'kursów', 'kursy']);
+  assert.equal(plural(3, 'pozycja', 'pozycje', 'pozycji'), 'pozycje');
+});
+
+test('mapParams: pinezka, punkt z etykietą, złe parametry', () => {
+  assert.deepEqual(mapParams(undefined, undefined), {});
+  assert.deepEqual(mapParams('', ''), {});
+  assert.deepEqual(mapParams('abc123', undefined), { placeId: 'abc123' });
+  assert.deepEqual(mapParams('a%20b', 'pt=1,2'), { placeId: 'a b' }); // pinezka ma pierwszeństwo
+  assert.deepEqual(mapParams('%E0%A4%A', undefined), { placeId: '%E0%A4%A' }); // zepsute kodowanie – bez wyjątku
+  const l = encodeURIComponent('Półwiejska 42 & <b>');
+  assert.deepEqual(mapParams(undefined, `pt=52.40121,16.92774&l=${l}`), { pt: { lat: 52.40121, lon: 16.92774, label: 'Półwiejska 42 & <b>' } });
+  assert.deepEqual(mapParams(undefined, 'pt=-33.5,151&l=%20%20'), { pt: { lat: -33.5, lon: 151, label: '-33.50000, 151.00000' } });
+  assert.equal(mapParams(undefined, `pt=52.4,16.9&l=${'x'.repeat(80)}`).pt.label.length, 60);
+  for (const q of ['pt=91,16', 'pt=52,181', 'pt=52', 'pt=a,b', 'pt=52.4,16.9,1', 'pt=,', 'l=X']) assert.deepEqual(mapParams(undefined, q), {}, q);
 });

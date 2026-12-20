@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { normalizeState } from '../app/state.js';
-import { PIN_COLORS, inkFor } from '../app/util.js';
-import { addPlace, updatePlace, removePlace, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName } from '../app/pins.js';
+import { PIN_COLORS, PIN_COLOR_NAMES, inkFor } from '../app/util.js';
+import { addPlace, updatePlace, removePlace, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from '../app/pins.js';
 
 const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
 const sec = (id, from, to) => ({ id, name: id, from, to, rFrom: 400, rTo: 400, tram: true, bus: true, hidden: [], sort: 'dep' });
@@ -84,4 +85,37 @@ test('pinLetter / pinName / inkFor', () => {
   assert.equal(pinName({ count: 2 }), 'Pinezka 3');
   assert.equal(inkFor('#ffb627'), '#141414');
   assert.equal(inkFor('#3e7bfa'), '#ffffff');
+});
+
+// Kolory w CSS (.c-<klucz> { --pin; --ink }) to druga kopia PIN_COLORS – test pilnuje, żeby się nie rozjechały.
+test('style.css: każda klasa .c-<klucz> ma kolor z PIN_COLORS i napis z inkFor (i nie ma innych)', () => {
+  const css = fs.readFileSync(new URL('../app/style.css', import.meta.url), 'utf8');
+  const rules = new Map([...css.matchAll(/\.c-([a-z]+)\s*\{([^}]*)\}/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual([...rules.keys()], PIN_COLORS.map(([k]) => k));
+  for (const [k, hex] of PIN_COLORS) {
+    const decl = Object.fromEntries(rules.get(k).split(';').map((d) => d.split(':').map((x) => x.trim())).filter(([p]) => p));
+    assert.equal(decl['--pin']?.toLowerCase(), hex, `.c-${k} --pin`);
+    assert.equal(decl['--ink']?.toLowerCase(), inkFor(hex), `.c-${k} --ink`);
+  }
+});
+
+test('PIN_COLOR_NAMES: polska nazwa dla każdego koloru, bez powtórzeń', () => {
+  assert.deepEqual(Object.keys(PIN_COLOR_NAMES), PIN_COLORS.map(([k]) => k));
+  const names = Object.values(PIN_COLOR_NAMES);
+  assert.equal(new Set(names).size, names.length);
+  assert.equal(PIN_COLOR_NAMES.amber, 'bursztynowy');
+  assert.equal(PIN_COLOR_NAMES.slate, 'grafitowy');
+});
+
+test('swatchesHtml: radiogroup z 8 przyciskami, zaznaczony dokładnie jeden', () => {
+  const html = swatchesHtml('teal', 'pl-color-l');
+  assert.match(html, /^<div class="swatches" role="radiogroup" aria-labelledby="pl-color-l">/);
+  const btns = [...html.matchAll(/<button type="button" class="sw c-([a-z]+)" role="radio" aria-checked="(true|false)" aria-label="([^"]+)" data-color="([a-z]+)"><\/button>/g)];
+  assert.equal(btns.length, PIN_COLORS.length);
+  assert.deepEqual(btns.map((m) => m[1]), PIN_COLORS.map(([k]) => k));
+  assert.deepEqual(btns.map((m) => m[4]), PIN_COLORS.map(([k]) => k));
+  assert.deepEqual(btns.map((m) => m[3]), PIN_COLORS.map(([k]) => PIN_COLOR_NAMES[k]));
+  assert.deepEqual(btns.filter((m) => m[2] === 'true').map((m) => m[1]), ['teal']);
+  assert.match(swatchesHtml('amber', '"><x'), /aria-labelledby="&quot;&gt;&lt;x"/);
+  assert.equal([...swatchesHtml('nieznany', 'l').matchAll(/aria-checked="true"/g)].length, 0);
 });
