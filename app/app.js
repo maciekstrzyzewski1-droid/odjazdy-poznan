@@ -4,7 +4,9 @@ import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions,
 import { esc, uid, fmtDist, postOf, isTram, badge } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
 import { rowKey, rowHtml, walkRowHtml } from './rows.js';
-import { recordUse, topHistory } from './search.js';
+import { recordUse, forget } from './search.js';
+import { decodeAddr } from './addr.js';
+import { mountSearch } from './search-ui.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -52,6 +54,7 @@ async function loadData() {
     const meta = await fetchJson('data/meta.json', { cache: 'no-cache' });
     metaCheckedAt = Date.now();
     LOAD_ERR = meta.__fromCache ? 'brak połączenia (rozkład z pamięci telefonu)' : null;
+    setAddrFile(meta.files?.addr || null); // plik adresów może się zmienić bez nowej wersji rozkładu
     if (TT && META && META.version === meta.version) return false;
     const tt = await fetchJson(`data/${meta.files.timetable}`);
     TT = new Timetable(tt, meta);
@@ -78,6 +81,27 @@ async function ensureTripIdx() {
   if (META === meta) TRIP_IDX = m;
   return m;
 }
+
+// Adresy Poznania: plik wczytywany dopiero przy pierwszym wejściu w pole wyszukiwania (nie przy starcie aplikacji).
+let ADDR_FILE = null, ADDR = null, ADDR_ERR = null, addrP = null;
+function setAddrFile(file) {
+  if (file === ADDR_FILE) return;
+  ADDR_FILE = file; ADDR = null; ADDR_ERR = null; addrP = null; // wczytywanie starego pliku zostaje zignorowane
+}
+function ensureAddr() {
+  if (ADDR || !ADDR_FILE) return Promise.resolve();
+  if (!addrP) {
+    const file = ADDR_FILE;
+    ADDR_ERR = null;
+    const p = fetchJson(`data/${file}`)
+      .then((f) => { if (ADDR_FILE === file) ADDR = decodeAddr(f); })
+      .catch((e) => { if (ADDR_FILE === file) ADDR_ERR = e.message; }) // ponowna próba przy następnym wejściu w pole
+      .finally(() => { if (addrP === p) addrP = null; });
+    addrP = p;
+  }
+  return addrP;
+}
+const addrState = () => (ADDR ? 'ready' : ADDR_ERR ? 'error' : ADDR_FILE ? 'loading' : 'none');
 
 // ======================================================================
 // Dane na żywo (GTFS-RT)
@@ -437,6 +461,7 @@ function viewHome() {
   html += footHtml();
   return { html, gps: needGps };
 }
+const ADDR_CREDIT = 'Adresy: Państwowy Rejestr Granic – GUGiK'; // wymagane przez regulamin geoportalu
 // Warunki ZTM: źródło danych, data ostatniej aktualizacji, informacja o przetworzeniu.
 function dataUpdated() {
   if (!META || !META.feeds?.length) return '';
@@ -447,7 +472,7 @@ function footHtml() {
   const v = TT ? `Rozkład ${fmtYmd(TT.dates[0])}–${fmtYmd(TT.dates.at(-1))}` : '';
   const upd = dataUpdated();
   return `<div class="foot">${v}<br>Źródło danych: <a href="https://www.ztm.poznan.pl/otwarte-dane/dla-deweloperow/" rel="noopener">ZTM Poznań – otwarte dane</a>${upd ? ` (aktualizacja ${upd})` : ''},
-    przetworzone przez aplikację.<br>Aplikacja nieoficjalna, niezwiązana z ZTM Poznań. W razie wątpliwości obowiązuje rozkład na przystanku.
+    przetworzone przez aplikację.${META?.addr ? `<br>${ADDR_CREDIT}` : ''}<br>Aplikacja nieoficjalna, niezwiązana z ZTM Poznań. W razie wątpliwości obowiązuje rozkład na przystanku.
     <br><a href="#/about">O aplikacji</a> · <a href="prywatnosc.html">Prywatność</a></div>`;
 }
 
@@ -473,7 +498,7 @@ function viewAbout() {
     <h3 class="sec">Kontakt</h3>
     <div class="card" style="padding:14px"><p class="hint" style="margin:0">Błędy i pomysły:
       <a href="https://github.com/maciekstrzyzewski1-droid/odjazdy-poznan/issues" rel="noopener">zgłoszenia na GitHubie</a>.</p></div>
-    <div class="foot">Mapa: © współtwórcy OpenStreetMap · Leaflet</div>`;
+    <div class="foot">Mapa: © współtwórcy OpenStreetMap · Leaflet${META?.addr ? `<br>${ADDR_CREDIT}` : ''}</div>`;
   return { html, title: 'O aplikacji', back: '#/settings' };
 }
 
@@ -536,45 +561,41 @@ function viewNearby() {
   return { html, title: 'W pobliżu', gps: q.from.type === 'gps' };
 }
 
-// ---------- Przystanki ----------
-const RECENT_STOPS = 8; // ile „Ostatnich” przystanków na zakładce Przystanki
-function viewStops() {
-  const nd = needsData(); if (nd) return nd;
-  const stopHist = S.history.filter((h) => h.k === 'stop' && TT.groupByName.has(h.id));
-  const recent = topHistory(stopHist, Date.now(), RECENT_STOPS).map((h) => h.id);
-  const html = `<label class="field"><span>Szukaj przystanku</span>
-      <input type="search" id="stop-q" placeholder="np. Rondo Kaponiera, Most Teatralny" autocomplete="off" enterkeyhint="search"></label>
-    <ul class="list" id="stop-res" hidden></ul>
-    ${recent.length ? `<h3 class="sec">Ostatnie</h3><ul class="list">${recent.map(groupLi).join('')}</ul>` : '<p class="hint">Wpisz nazwę – wielkość liter i polskie znaki nie mają znaczenia.</p>'}`;
+// ---------- Szukaj: historia, pinezki, przystanki i adresy (search-ui.js) ----------
+const SEARCH_PH = 'Przystanek, adres albo pinezka';
+// wybór z podpowiedzi zapisuje się w historii (ulicę bez numeru obsługuje samo pole)
+function searchOpts(onPick) {
   return {
-    html, title: 'Przystanki',
-    after: (root) => {
-      const inp = $('#stop-q', root);
-      const out = $('#stop-res', root);
-      inp.addEventListener('input', () => {
-        const res = TT.searchGroups(inp.value, 25);
-        out.hidden = !inp.value.trim();
-        out.innerHTML = res.length ? res.map(groupLi).join('') : '<li><span class="hint">Nic nie znaleziono</span></li>';
-      });
-    },
+    getHistory: () => S.history, getPlaces: () => S.places, getAddr: () => ADDR,
+    stopsFor: (q, n) => TT.searchGroups(q, n), addrState, ensureAddr,
+    onPick: (s) => { S = { ...S, history: recordUse(S.history, s, Date.now()) }; save(); onPick(s); },
+    onForget: (k, id) => { S = { ...S, history: forget(S.history, k, id) }; save(); },
   };
 }
-function groupLi(name) {
-  const g = typeof name === 'string' ? TT.groupByName.get(name) : name;
-  if (!g) return '';
-  const routes = new Map();
-  for (const i of g.stops) for (const r of TT.stopRoutes(i)) routes.set(r.short, r);
-  const lines = [...routes.values()].sort(routeCmp).slice(0, 18);
-  return `<li class="tap" data-act="open-stop" data-name="${esc(g.name)}"><div class="grow"><div class="name">${esc(g.name)}</div>
-    <div class="lines-mini">${lines.map((r) => badge(r, true)).join('')}${routes.size > 18 ? '<span class="hint">…</span>' : ''}</div></div><span aria-hidden="true">›</span></li>`;
+// podpowiedź → punkt startu/celu zapytania
+const epOf = (s) => (s.k === 'stop' ? { type: 'stop', name: s.id } : s.k === 'place' ? { type: 'place', id: s.id }
+  : { type: 'point', lat: s.lat, lon: s.lon, label: s.label });
+function pickFromSearch(s) {
+  if (s.k === 'stop') location.hash = `#/stop/${encodeURIComponent(s.id)}`;
+  else if (s.k === 'place') placeSheet(s.id);
+  else placeSheet(null, { name: s.label, lat: s.lat, lon: s.lon });
 }
-const stopUi = { name: null, posts: new Set(), to: null };
+function viewStops() {
+  const nd = needsData(); if (nd) return nd;
+  const html = `<label class="field"><input type="search" id="stop-q" placeholder="${SEARCH_PH}" aria-label="Szukaj" autocomplete="off" enterkeyhint="search"></label>
+    <div class="sg" id="stop-res" hidden></div>
+    ${S.history.length ? '' : '<p class="hint">Wpisz nazwę – wielkość liter i polskie znaki nie mają znaczenia.</p>'}`;
+  return {
+    html, title: 'Szukaj',
+    after: (root) => { mountSearch($('#stop-q', root), $('#stop-res', root), searchOpts(pickFromSearch)).refresh(); },
+  };
+}
+const stopUi = { name: null, posts: new Set(), to: null }; // to: punkt { type: 'stop' | 'place' | 'point', … } albo null
 function viewStop(name) {
   const nd = needsData(); if (nd) return nd;
   const g = TT.groupByName.get(name);
   if (!g) return { html: '<div class="empty"><p>Nie znaleziono przystanku.</p></div>', back: '#/stops' };
   if (stopUi.name !== name) { stopUi.name = name; stopUi.posts = new Set(); stopUi.to = null; }
-  S = { ...S, history: recordUse(S.history, { k: 'stop', id: name, label: name, lat: g.lat, lon: g.lon }, Date.now()) }; save();
   const posts = g.stops.map((i) => {
     const s = TT.stops[i];
     const hs = new Set();
@@ -587,14 +608,14 @@ function viewStop(name) {
     return { i, id: s.id, post: postOf(s.code), hs: [...hs] };
   }).sort((a, b) => a.post.localeCompare(b.post, 'pl', { numeric: true }));
   const q = () => ({
-    from: { type: 'stop', name }, to: stopUi.to ? { type: 'stop', name: stopUi.to } : null,
-    rFrom: 0, rTo: 0, tram: true, bus: true, hidden: [], sort: 'dep', posts: stopUi.posts,
+    from: { type: 'stop', name }, to: stopUi.to,
+    rFrom: 0, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep', posts: stopUi.posts,
   });
   const html = `${dataBanner()}
     <div class="chips scroll" aria-label="Słupki – stuknij, aby filtrować">${posts.map((p) => `<button class="chip" data-act="stop-post" data-id="${esc(p.id)}" aria-pressed="${!stopUi.posts.size || stopUi.posts.has(p.id)}"><b>${esc(p.post)}</b> <span class="hint">${esc(p.hs.join(', ') || '—')}</span></button>`).join('')}</div>
     <label class="field"><span>Dokąd? (opcjonalnie – pokaże tylko kursy, które tam dojadą)</span>
-      <input type="search" id="stop-to" placeholder="nazwa przystanku docelowego" value="${esc(stopUi.to || '')}" autocomplete="off"></label>
-    <ul class="list" id="stop-to-res" hidden></ul>
+      <input type="search" id="stop-to" placeholder="${SEARCH_PH}" value="${esc(stopUi.to ? epLabel(stopUi.to) : '')}" autocomplete="off" enterkeyhint="search"></label>
+    <div class="sg" id="stop-to-res" hidden></div>
     <div class="card">${live('stop-board', () => {
       const now = Date.now();
       const query = q();
@@ -607,13 +628,12 @@ function viewStop(name) {
     after: (root) => {
       const inp = $('#stop-to', root);
       const out = $('#stop-to-res', root);
-      inp.addEventListener('input', () => {
-        const v = inp.value.trim();
-        if (!v) { out.hidden = true; if (stopUi.to) { stopUi.to = null; refreshLive(); } return; }
-        const res = TT.searchGroups(v, 8).filter((x) => x.name !== name);
-        out.hidden = false;
-        out.innerHTML = res.map((x) => `<li class="tap" data-act="stop-to" data-name="${esc(x.name)}"><div class="grow name">${esc(x.name)}</div></li>`).join('') || '<li class="hint">Nic nie znaleziono</li>';
-      });
+      mountSearch(inp, out, searchOpts((s) => {
+        if (s.k === 'stop' && s.id === name) { toast('Start i cel są takie same'); return; }
+        stopUi.to = epOf(s); inp.value = s.label; out.hidden = true;
+        refreshLive();
+      }));
+      inp.addEventListener('input', () => { if (!inp.value.trim() && stopUi.to) { stopUi.to = null; refreshLive(); } });
     },
   };
 }
@@ -679,6 +699,11 @@ function viewSettings() {
       <li class="tap" data-act="go" data-to="prywatnosc.html"><div class="grow"><div class="name">Prywatność</div></div><span>›</span></li>
       <li><label class="check" style="padding:0"><input type="checkbox" data-set="gpsOk" ${st.gpsOk ? 'checked' : ''}> Zgoda na użycie lokalizacji w sekcjach „Moja lokalizacja”</label></li></ul>
 
+    <h3 class="sec">Historia wyszukiwania</h3>
+    <div class="card" style="padding:14px"><div class="hint">${S.history.length} pozycji</div>
+      <div class="btns" style="margin-top:12px"><button class="btn" data-act="history-clear"${S.history.length ? '' : ' disabled'}>Wyczyść historię wyszukiwania</button></div>
+    </div>
+
     <h3 class="sec">Kopia ustawień</h3>
     <div class="btns"><button class="btn" data-act="export">Eksportuj</button><button class="btn" data-act="import">Importuj</button></div>
     <p class="hint">Miejsca i sekcje są zapisane tylko w tej przeglądarce. Eksport pozwala przenieść je na inne urządzenie.</p>
@@ -731,7 +756,7 @@ function placeSheet(id, preset = {}) {
     <label class="field"><span>Nazwa</span><input type="text" id="pl-name" maxlength="60" value="${esc(st.name)}" placeholder="np. Praca, UEP, Dom"></label>
     <div class="btns" style="margin-bottom:10px">
       <button class="btn" id="pl-gps">📍 Moja lokalizacja</button>
-      <button class="btn" id="pl-stop">🚏 Z przystanku</button>
+      <button class="btn" id="pl-stop">🔎 Szukaj</button>
     </div>
     <div class="map" id="pl-map" aria-label="Mapa – stuknij, aby ustawić punkt"></div>
     <div class="hint" id="pl-info">Stuknij mapę, aby wskazać dokładne miejsce.</div>
@@ -773,9 +798,9 @@ function placeSheet(id, preset = {}) {
         st.lat = e.latlng.lat; st.lon = e.latlng.lng; update();
         if (map.getZoom() < 15) map.setView(e.latlng, 16);
       });
-      setTimeout(() => map.invalidateSize(), 50);
+      setTimeout(() => { if (root.isConnected) map.invalidateSize(); }, 50); // arkusz mógł już zostać zamknięty
       update();
-    }).catch((e) => { $('#pl-map', root).innerHTML = `<div class="empty"><p>${esc(e.message)}. Użyj lokalizacji albo przystanku.</p></div>`; });
+    }).catch((e) => { $('#pl-map', root).innerHTML = `<div class="empty"><p>${esc(e.message)}. Użyj lokalizacji albo wyszukiwania.</p></div>`; });
     update();
     $('#pl-gps', root).addEventListener('click', async (ev) => {
       ev.currentTarget.disabled = true;
@@ -784,12 +809,15 @@ function placeSheet(id, preset = {}) {
       finally { ev.currentTarget.disabled = false; }
     });
     $('#pl-stop', root).addEventListener('click', () => {
-      stopPicker((g) => {
-        st.lat = g.lat; st.lon = g.lon;
+      pickTarget((s) => {
+        // przystanek z historii przeniesionej ze starych „Ostatnich” nie ma współrzędnych – bierzemy je z rozkładu
+        const pos = s.k === 'stop' ? TT.groupByName.get(s.id) : s;
+        if (pos?.lat == null) { toast('Nie ma już tego przystanku w rozkładzie'); return; }
+        st.lat = pos.lat; st.lon = pos.lon;
         const nameInp = $('#pl-name', root);
-        if (!nameInp.value.trim()) nameInp.value = g.name;
+        if (!nameInp.value.trim()) nameInp.value = s.label;
         update(); center(17);
-      }, root);
+      }, root, { title: 'Szukaj' });
     });
     $('#pl-del', root)?.addEventListener('click', () => {
       const used = S.sections.filter((s) => s.from.id === id || s.to?.id === id);
@@ -802,7 +830,7 @@ function placeSheet(id, preset = {}) {
     $('#pl-save', root).addEventListener('click', () => {
       const name = $('#pl-name', root).value.trim();
       if (!name) { toast('Podaj nazwę miejsca'); return; }
-      if (st.lat == null) { toast('Wskaż miejsce na mapie, lokalizacją albo przystankiem'); return; }
+      if (st.lat == null) { toast('Wskaż miejsce na mapie, lokalizacją albo wyszukiwaniem'); return; }
       if (p) Object.assign(p, { name, lat: st.lat, lon: st.lon });
       else {
         const np = { id: uid(), name, lat: st.lat, lon: st.lon };
@@ -817,30 +845,20 @@ function placeSheet(id, preset = {}) {
   });
 }
 
-// mini-arkusz wyboru przystanku (nad innym arkuszem)
-function stopPicker(onPick, parentRoot) {
+// mini-arkusz wyszukiwania nad innym arkuszem: przystanek, pinezka albo adres (ulica czeka na numer)
+function pickTarget(onPick, parentRoot, { title = 'Szukaj' } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'sheet-bg';
   wrap.style.zIndex = 55;
-  wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><h2>Wybierz przystanek</h2>
-    <input type="search" placeholder="nazwa przystanku" autocomplete="off" id="sp-q">
-    <ul class="list" id="sp-res" style="margin-top:10px"></ul><button class="btn block" id="sp-x">Anuluj</button></div>`;
+  wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><h2>${esc(title)}</h2>
+    <input type="search" id="pt-q" placeholder="${SEARCH_PH}" aria-label="${esc(title)}" autocomplete="off" enterkeyhint="search">
+    <div class="sg pt-res" id="pt-res" hidden></div><button class="btn block" id="pt-x" style="margin-top:12px">Anuluj</button></div>`;
   (parentRoot?.closest('#sheet-root') || document.body).appendChild(wrap);
-  const inp = $('#sp-q', wrap), out = $('#sp-res', wrap);
-  const close = () => wrap.remove();
-  inp.addEventListener('input', () => {
-    out.innerHTML = TT.searchGroups(inp.value, 20).map((g) => `<li class="tap" data-name="${esc(g.name)}"><div class="grow name">${esc(g.name)}</div></li>`).join('');
-  });
-  out.addEventListener('click', (e) => {
-    const li = e.target.closest('li[data-name]');
-    if (!li) return;
-    const g = TT.groupByName.get(li.dataset.name);
-    close();
-    if (g) onPick(g);
-  });
-  $('#sp-x', wrap).addEventListener('click', close);
+  const close = () => { search.destroy(); wrap.remove(); };
+  const search = mountSearch($('#pt-q', wrap), $('#pt-res', wrap), searchOpts((s) => { close(); onPick(s); }));
+  $('#pt-x', wrap).addEventListener('click', close);
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
-  setTimeout(() => inp.focus(), 50);
+  setTimeout(() => $('#pt-q', wrap).focus(), 50);
 }
 
 function epOptions(selected, { allowNone = false, allowGps = true } = {}) {
@@ -851,7 +869,7 @@ function epOptions(selected, { allowNone = false, allowGps = true } = {}) {
   for (const p of S.places) o.push([`place:${p.id}`, p.name]);
   if (selected?.type === 'stop') o.push([`stop:${selected.name}`, `🚏 ${selected.name}`]);
   if (selected?.type === 'point') o.push(['keep', `📍 ${selected.label}`]);
-  o.push(['pick-stop', '🚏 Przystanek…']);
+  o.push(['pick', '🔎 Przystanek lub adres…']);
   return o.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 }
 function parseEp(v) {
@@ -877,7 +895,7 @@ function sectionSheet(id, preset = {}) {
       <input type="range" id="se-rt" min="100" max="1000" step="50" value="${d.rTo}"></label>` : ''}
     <label class="check"><input type="checkbox" id="se-tram" ${d.tram ? 'checked' : ''}> Tramwaje</label>
     <label class="check"><input type="checkbox" id="se-bus" ${d.bus ? 'checked' : ''}> Autobusy</label>
-    ${!S.places.length ? '<p class="hint">Wskazówka: najpierw dodaj miejsce (np. Praca), żeby wybrać je jako cel. Możesz też wybrać przystanek.</p>' : ''}
+    ${!S.places.length ? '<p class="hint">Wskazówka: najpierw dodaj miejsce (np. Praca), żeby wybrać je jako cel. Możesz też wybrać przystanek lub adres.</p>' : ''}
     <div class="btns" style="margin-top:14px">
       ${sec ? '<button class="btn danger" id="se-del">Usuń</button>' : ''}
       <button class="btn" data-act="sheet-close">Anuluj</button>
@@ -894,8 +912,8 @@ function sectionSheet(id, preset = {}) {
     for (const [selId, field] of [['#se-from', 'from'], ['#se-to', 'to']]) {
       $(selId, root).addEventListener('change', (e) => {
         const v = e.target.value;
-        if (v === 'pick-stop') {
-          stopPicker((g) => { d[field] = { type: 'stop', name: g.name }; rerender(); }, root);
+        if (v === 'pick') {
+          pickTarget((s) => { d[field] = epOf(s); rerender(); }, root, { title: field === 'from' ? 'Skąd' : 'Dokąd' });
           e.target.value = field === 'to' && !d.to ? 'none' : e.target.querySelector('option[selected]')?.value || 'gps';
           return;
         }
@@ -961,20 +979,15 @@ document.addEventListener('click', async (e) => {
   }
   if (act === 'toggle-worse') { S.settings.hideWorse = !S.settings.hideWorse; save(); render(); return; }
   if (act === 'more') { extraWindow.set(el.dataset.id, (extraWindow.get(el.dataset.id) || 0) + 60); refreshLive(); return; }
-  if (act === 'open-stop') { location.hash = `#/stop/${encodeURIComponent(el.dataset.name)}`; return; }
   if (act === 'stop-post') {
     const id = el.dataset.id;
     if (stopUi.posts.has(id)) stopUi.posts.delete(id); else stopUi.posts.add(id);
     for (const c of document.querySelectorAll('[data-act="stop-post"]')) c.setAttribute('aria-pressed', String(!stopUi.posts.size || stopUi.posts.has(c.dataset.id)));
     refreshLive(); return;
   }
-  if (act === 'stop-to') {
-    stopUi.to = el.dataset.name;
-    $('#stop-to').value = stopUi.to; $('#stop-to-res').hidden = true;
-    refreshLive(); return;
-  }
   if (act === 'stop-save') {
-    return sectionSheet(null, { name: stopUi.to ? `${stopUi.name} → ${stopUi.to}` : stopUi.name, from: { type: 'stop', name: stopUi.name }, to: stopUi.to ? { type: 'stop', name: stopUi.to } : null });
+    const to = stopUi.to;
+    return sectionSheet(null, { name: to ? `${stopUi.name} → ${epLabel(to)}` : stopUi.name, from: { type: 'stop', name: stopUi.name }, to });
   }
   if (act === 'nearby-save') {
     const q = nearbyQuery();
@@ -999,6 +1012,10 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (act === 'import') { $('#import-file').click(); return; }
+  if (act === 'history-clear') {
+    if (!confirm('Wyczyścić historię wyszukiwania?')) return;
+    S = { ...S, history: [] }; save(); render(); toast('Wyczyszczono historię wyszukiwania');
+  }
 });
 $('#back').addEventListener('click', () => { location.hash = $('#back').dataset.to || '#/'; });
 

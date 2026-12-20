@@ -1,8 +1,8 @@
 // Service worker: aplikacja działa bez internetu (sam rozkład), dane na żywo zawsze z sieci.
-const SHELL = 'odjazdy-shell-v6';
+const SHELL = 'odjazdy-shell-v7';
 const DATA = 'odjazdy-data-v1';
 const SHELL_FILES = [
-  './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'config.js', 'manifest.webmanifest',
+  './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'search-ui.js', 'config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'prywatnosc.html',
 ];
 
@@ -24,7 +24,7 @@ self.addEventListener('fetch', (e) => {
   const path = url.pathname;
   if (/\/api\//.test(path)) return;                            // dane na żywo – tylko sieć
   if (/\/data\/meta\.json$/.test(path)) { e.respondWith(metaFirst(req)); return; }
-  if (/\/data\/(tt|tripids)-[0-9a-f]+\.json$/.test(path)) { e.respondWith(immutable(req, path)); return; }
+  if (/\/data\/(tt|tripids|addr)-[0-9a-f]+\.json$/.test(path)) { e.respondWith(immutable(req, path)); return; }
   e.respondWith(staleWhileRevalidate(req));
 });
 
@@ -65,7 +65,7 @@ async function metaFirst(req) {
 }
 
 async function prune(cache, keepPath) {
-  const kind = /\/(tt|tripids)-/.exec(keepPath)[1];
+  const kind = /\/(tt|tripids|addr)-/.exec(keepPath)[1];
   const re = new RegExp(`/data/${kind}-[0-9a-f]+\\.json$`);
   for (const k of await cache.keys()) {
     const p = new URL(k.url).pathname;

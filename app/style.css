@@ -179,7 +179,25 @@ input[type="range"] { width: 100%; accent-color: var(--led); }
 .list .grow { flex: 1; min-width: 0; }
 .list .name { font-weight: 600; }
 .list .sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
-.lines-mini { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+
+/* ---------- wyszukiwarka (search-ui.js): żetony „Ostatnio” i podpowiedzi ---------- */
+input[type="search"] { scroll-margin: 72px 0 calc(84px + var(--safe-b)); } /* przewinięte do pola nie chowa się pod nagłówkiem ani dolnym paskiem */
+.sg { margin: -4px 0 16px; }
+.sg-h { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 2px 8px; font-weight: 700; }
+.sg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sg-chip { padding: 0; gap: 0; max-width: 100%; }
+.sg-chip .sg-pick { border: 0; background: none; padding: 0 2px 0 12px; min-height: 36px; display: inline-flex; gap: 6px; align-items: center; min-width: 0; cursor: pointer; font-size: 14px; }
+.sg-l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sg-x { border: 0; background: none; color: var(--muted); min-width: 36px; min-height: 36px; display: inline-grid; place-items: center; cursor: pointer; border-radius: 999px; font-size: 13px; flex: none; padding: 0; }
+.sg-x:active { background: var(--panel-2); }
+.sg-rows li.sg-row { padding: 0 4px 0 0; gap: 0; }
+.sg-rows .sg-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 6px 10px 14px; min-height: 52px; border: 0; background: none; text-align: left; cursor: pointer; }
+.sg-rows .sg-pick:active { background: var(--panel-2); }
+.sg-rows .name, .sg-rows .sub { display: block; overflow: hidden; text-overflow: ellipsis; }
+.sg-ic { width: 22px; flex: none; text-align: center; font-size: 17px; line-height: 1; }
+.sg-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--led); box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 18%, transparent); vertical-align: middle; }
+.sg-status { font-style: italic; }
+.pt-res { margin: 10px 0 0; }
 h3.sec { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 22px 2px 8px; font-weight: 700; }
 .empty { text-align: center; padding: 28px 16px; color: var(--muted); }
 .empty h2 { color: var(--text); font-size: 20px; margin: 0 0 8px; }
