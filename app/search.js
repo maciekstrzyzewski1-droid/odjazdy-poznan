@@ -14,7 +14,8 @@ const SUB = { stop: 'przystanek', place: 'pinezka', addr: 'adres', street: 'ulic
 
 /**
  * @typedef {{k: 'stop'|'place'|'addr', id: string, label: string, lat?: number, lon?: number, t: number[]}} HistoryItem
- * @typedef {{k: 'stop'|'place'|'addr'|'street', id: string, label: string, sub: string, lat: number, lon: number, hist: boolean}} Suggestion
+ * @typedef {{k: 'stop'|'place'|'addr'|'street', id: string, label: string, sub: string, lat?: number, lon?: number, hist: boolean}} Suggestion
+ *   lat/lon bywają puste tylko w pozycjach z historii zapisanych bez współrzędnych
  */
 
 /**
@@ -48,7 +49,7 @@ function posOf(...cands) {
 
 /**
  * Przycina historię do limitów: ≤ 30 najnowszych czasów na pozycję, ≤ 200 pozycji (wypadają najniższe frecency).
- * @param {HistoryItem[]} history
+ * @param {HistoryItem[]} history historia do przycięcia
  * @param {number} nowMs bieżący czas (ms) do liczenia frecency
  * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
  */
@@ -59,7 +60,7 @@ export function trimHistory(history, nowMs) {
 /**
  * Zapisuje użycie pozycji: dopisuje czas, przenosi ją na początek i przycina historię.
  * Zapisana pozycja nigdy nie wypada przy przycinaniu; bez lat/lon zostają współrzędne zapisane wcześniej.
- * @param {HistoryItem[]} history
+ * @param {HistoryItem[]} history dotychczasowa historia
  * @param {{k: 'stop'|'place'|'addr', id: string, label: string, lat?: number, lon?: number}} use wybrana pozycja
  * @param {number} nowMs czas użycia (ms)
  * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
@@ -73,8 +74,8 @@ export function recordUse(history, { k, id, label, lat, lon }, nowMs) {
 
 /**
  * Usuwa pozycję z historii.
- * @param {HistoryItem[]} history
- * @param {string} k rodzaj pozycji
+ * @param {HistoryItem[]} history dotychczasowa historia
+ * @param {'stop'|'place'|'addr'} k rodzaj pozycji
  * @param {string} id identyfikator pozycji
  * @returns {HistoryItem[]} nowa tablica (wejście bez zmian)
  */
@@ -84,7 +85,7 @@ export function forget(history, k, id) {
 
 /**
  * Pozycje o największym frecency (przy remisie wcześniejsze w tablicy). Pozycje `place` rozwiązuje wywołujący.
- * @param {HistoryItem[]} history
+ * @param {HistoryItem[]} history historia do uszeregowania
  * @param {number} nowMs bieżący czas (ms)
  * @param {number} n ile pozycji najwyżej
  * @returns {HistoryItem[]} nowa tablica tych samych pozycji
@@ -111,8 +112,21 @@ function fromHistory(h, placeById) {
 }
 
 /**
- * Podpowiedzi: historia → pinezki → przystanki → adresy. `addr` może być null.
- * @returns {Suggestion[]}
+ * Podpowiedzi: historia → pinezki → przystanki → adresy, bez powtórzeń tej samej pary k+id, najwyżej limit wierszy.
+ * Historia: najwyżej 5 pozycji pasujących do słów zapytania, według frecency; pinezkę z historii, której już nie ma
+ * w places, pomija, a nazwę i położenie bierze z bieżącej pinezki. Puste zapytanie daje tylko historię.
+ * Historia i pinezki pasują po początkach słów (bez polskich znaków i wielkości liter); przystanki wybiera stopsFor,
+ * adresy searchAddr.
+ * @param {string} q tekst wpisany w pole
+ * @param {object} ctx źródła podpowiedzi
+ * @param {HistoryItem[]} ctx.history historia wyszukiwania
+ * @param {{id: string, name: string, lat: number, lon: number}[]} ctx.places pinezki
+ * @param {(q: string, n: number) => {name: string, lat: number, lon: number}[]} ctx.stopsFor przystanki pasujące do q,
+ *   najwyżej n (w aplikacji TT.searchGroups)
+ * @param {?object} ctx.addr AddrIndex z decodeAddr albo null, gdy adresy jeszcze się nie wczytały (wtedy bez adresów)
+ * @param {number} ctx.nowMs bieżący czas (ms) do liczenia frecency
+ * @param {number} [ctx.limit=12] najwięcej wierszy
+ * @returns {Suggestion[]} nowa tablica; hist = true dla pozycji z historii
  */
 export function suggest(q, { history, places, stopsFor, addr, nowMs, limit = SUGGEST_LIMIT }) {
   const placeById = new Map(places.map((p) => [p.id, p]));
