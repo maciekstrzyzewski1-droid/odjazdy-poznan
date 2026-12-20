@@ -4,7 +4,11 @@ import { normalize, distM } from './engine.js';
 const UNIT = 1e5;
 const MAX_ADDR_STREETS = 5;
 
-// AddrFile → indeks: płaskie tablice punktów + zakresy [start, end) per ulica
+/**
+ * Zamienia plik adresów na indeks: płaskie tablice punktów + zakresy [start, end) per ulica.
+ * @param {{streets: string[], pts: (string|number)[][], lat0: number, lon0: number}} file AddrFile; pts[s] = [numer, dLat, dLon, ...]
+ * @returns {{count: number, streets: string[], norm: string[], words: string[][], start: Int32Array, hn: string[], lat: Float64Array, lon: Float64Array}} AddrIndex
+ */
 export function decodeAddr(file) {
   const { streets, pts, lat0, lon0 } = file;
   const total = pts.reduce((n, flat) => n + flat.length / 3, 0);
@@ -57,6 +61,13 @@ function addrHits(index, streets, num, limit) {
   return out;
 }
 
+/**
+ * Szuka po początkach słów: najpierw ulice, a gdy żadna nie pasuje, adresy (ostatnie słowo od cyfry = numer, bez względu na wielkość liter).
+ * @param {object} index AddrIndex z decodeAddr
+ * @param {string[]} qWords słowa zapytania po normalize()
+ * @param {number} [limit=8]
+ * @returns {({kind: 'street', name: string, lat: number, lon: number, n: number}|{kind: 'addr', name: string, hn: string, label: string, lat: number, lon: number})[]} AddrHit[]
+ */
 export function searchAddr(index, qWords, limit = 8) {
   if (!qWords.length) return [];
   const asStreets = matchStreets(index, qWords);
@@ -70,6 +81,14 @@ export function searchAddr(index, qWords, limit = 8) {
   return addrHits(index, streets, qWords[at], limit);
 }
 
+/**
+ * Najbliższy adres w promieniu maxM metrów od punktu.
+ * @param {object} index AddrIndex z decodeAddr
+ * @param {number} lat
+ * @param {number} lon
+ * @param {number} maxM promień w metrach
+ * @returns {?{label: string, lat: number, lon: number, dist: number}} null, gdy nic w promieniu
+ */
 export function nearestAddr(index, lat, lon, maxM) {
   const dLat = maxM / 111320, dLon = maxM / (111320 * Math.cos(lat * Math.PI / 180));
   let best = -1, bestD = Infinity;

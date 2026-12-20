@@ -43,3 +43,12 @@ test('walidacja pliku', () => {
   assert.equal(validateAddr(packAddr(PTS, 'x')).length > 0, true);              // za mało adresów
   assert.equal(validateAddr(packAddr([P('A', '1', 50.0, 16.9)], 'x'), { min: 1 }).length > 0, true); // poza Poznaniem
 });
+test('validateAddr: nieskończona współrzędna nie przechodzi cicho', () => {
+  const pts = [P('Polna', '1', 52.41, 16.90), P('Polna', '2', NaN, 16.90), P('Polna', '3', 52.43, 16.90)];
+  const file = packAddr(pts, 'x');
+  assert.equal(file.count, 2);
+  assert.deepEqual(validateAddr(file, { min: 1, max: 10 }), []);
+  const bad = JSON.parse(JSON.stringify({ ...file, pts: [['1', 1000, 0, '2', NaN, NaN, '3', 2000, 0]] }));
+  assert.ok(validateAddr(bad, { min: 1, max: 10 }).length > 0);
+  assert.ok(validateAddr(packAddr([P('Polna', '1', 53.5, 16.9)], 'x'), { min: 1, max: 10 }).length > 0);
+});
