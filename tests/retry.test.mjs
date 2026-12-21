@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasonOf, withRetry, httpError, shouldRetryHttp } from '../scripts/lib/retry.mjs';
-
-const DELAYS = [5_000, 15_000, 45_000];
+import { RETRY_DELAYS_MS as DELAYS, reasonOf, withRetry, httpError, shouldRetryHttp } from '../scripts/lib/retry.mjs';
 
 // próba z udawanym czekaniem, zegarem i logiem: errors to błędy kolejnych prób, potem sukces
 function attempt(errors, extra = {}) {
@@ -35,6 +33,7 @@ test('withRetry: dwa błędy i sukces → czekania 5 s i 15 s, każde z ostrzeż
   assert.match(run.warnings[0], /plik\.zip: fetch failed \(ECONNRESET\) – ponawiam za 5 s/);
 });
 test('withRetry: same błędy → 4 próby i błąd z etykietą oraz przyczyną', async () => {
+  assert.deepEqual(DELAYS, [5_000, 15_000, 45_000]);
   const run = attempt(Array.from({ length: 9 }, failed));
   await assert.rejects(run.result, { message: 'plik.zip: fetch failed (ECONNRESET)' });
   assert.equal(run.calls(), DELAYS.length + 1);
@@ -46,11 +45,17 @@ test('withRetry: shouldRetry false → jedna próba', async () => {
   assert.equal(run.calls(), 1);
   assert.deepEqual(run.waits, []);
 });
-test('withRetry: czekanie, które przekroczyłoby limit → brak kolejnej próby', async () => {
+test('withRetry: czekanie, które przekroczyłoby limit → brak kolejnej próby i dopisek w komunikacie', async () => {
   const run = attempt([failed(), failed(), failed()], { deadline: 12_000 });
-  await assert.rejects(run.result, { message: 'plik.zip: fetch failed (ECONNRESET)' });
+  await assert.rejects(run.result, { message: 'plik.zip: fetch failed (ECONNRESET) (łączny limit czasu)' });
   assert.equal(run.calls(), 2);
   assert.deepEqual(run.waits, [5_000]);
+});
+test('withRetry: limit czasu nie jest przyczyną końca → bez dopisku', async () => {
+  const notRetried = attempt([httpError(404, 'http://x/a')], { shouldRetry: shouldRetryHttp, deadline: 1 });
+  await assert.rejects(notRetried.result, { message: 'plik.zip: HTTP 404 dla http://x/a' });
+  const usedUp = attempt([failed()], { delays: [], deadline: 1 });
+  await assert.rejects(usedUp.result, { message: 'plik.zip: fetch failed (ECONNRESET)' });
 });
 test('withRetry: limit już minął → ani jednej próby', async () => {
   const run = attempt([], { deadline: 0 });

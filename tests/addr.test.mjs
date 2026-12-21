@@ -332,6 +332,24 @@ test('fetchAllPoints: po 15 minutach nie zaczyna kolejnej strony', async () => {
   await assert.rejects(fetchAllPoints({ fetchImpl, now: () => time, log: QUIET }), /strona od 15000: przekroczony łączny limit czasu/);
   assert.equal(calls, 3);
 });
+test('fetchAllPoints: HTTP 404 → jedno zapytanie; 503 → ponowienia po 5, 15 i 45 s', async () => {
+  for (const [status, waits] of [[404, []], [503, [5_000, 15_000, 45_000]]]) {
+    let time = 0, calls = 0;
+    const slept = [];
+    const fetchImpl = async () => { calls++; return new Response('', { status }); };
+    const sleep = async (ms) => { slept.push(ms); time += ms; };
+    await assert.rejects(fetchAllPoints({ fetchImpl, now: () => time, sleep, log: QUIET }), new RegExp(`strona od 0: HTTP ${status} dla https`));
+    assert.deepEqual([calls, slept], [waits.length + 1, waits], String(status));
+  }
+});
+test('fetchAllPoints: czas strony w logu liczy podstawiony zegar', async () => {
+  let time = 0;
+  const lines = [];
+  const fetchImpl = async () => { time += 7_000; return new Response(PRG_PAGE.replace('numberMatched="63087"', 'numberMatched="2"')); };
+  const points = await fetchAllPoints({ fetchImpl, now: () => time, log: { ...QUIET, log: (s) => lines.push(s) } });
+  assert.equal(points.length, 2);
+  assert.deepEqual(lines, ['  strona 1/1: 2 punktów (7 s)']);
+});
 test('fetchAllPoints: limit zapytania o stronę nie wychodzi poza łączny limit', async () => {
   let reads = 0, calls = 0;
   const now = () => (reads++ === 0 ? 0 : 15 * MINUTE - 20); // start, potem 20 ms do końca limitu

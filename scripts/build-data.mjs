@@ -6,7 +6,8 @@
 //   node scripts/build-data.mjs --zip a.zip     # z lokalnego pliku (można podać kilka, nowszy później)
 //   node scripts/build-data.mjs --today 20261117 --days 14 --out app/data
 //
-// Każde pobranie jest ponawiane po 5 s / 15 s / 45 s (limit 60 s na próbę); HTTP 4xx poza 408 i 429 – bez ponowień.
+// Każde pobranie jest ponawiane po 5 s / 15 s / 45 s / 120 s (limit 60 s na próbę); HTTP 4xx poza 408 i 429 – bez ponowień.
+// Zła treść z kodem 200 (strona błędu zamiast ZIP, lista bez nazw plików) też jest ponawiana.
 // ZTM_URL_OVERRIDE=<adres> podmienia serwer ZTM (próba odporności).
 //
 // Dlaczego łączymy kilka plików: ZTM publikuje nowy plik co 2–4 dni, a najnowszy często
@@ -16,28 +17,33 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { readZip } from './lib/zip.mjs';
 import { parseCsv, indexer, timeToSecs } from './lib/csv.mjs';
-import { withRetry, httpError, shouldRetryHttp } from './lib/retry.mjs';
+import { RETRY_DELAYS_MS, withRetry, httpError, shouldRetryHttp } from './lib/retry.mjs';
 
 const ZTM_URL = process.env.ZTM_URL_OVERRIDE || 'https://www.ztm.poznan.pl';
 const LIST_URL = `${ZTM_URL}/otwarte-dane/gtfsfiles/`;
 const FILE_URL = `${ZTM_URL}/pl/dla-deweloperow/getGTFSFile/`;
 const UA = 'odjazdy-poznan-builder/1.0 (+open data client)';
 const TIMEOUT_MS = 60_000;
-const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
+// ZTM potrafi nie odpowiadać przez parę minut, a kolejne odświeżenie jest dopiero za kilka godzin – stąd czwarte, dłuższe czekanie
+const ZTM_DELAYS_MS = [...RETRY_DELAYS_MS, 120_000];
+const FEED_NAME_RE = /(\d{8})_(\d{8})\.zip/;
 
 // ---------- argumenty ----------
-const args = process.argv.slice(2);
-const opt = { zips: [], out: 'app/data', days: 14, today: null, cache: '.cache' };
-for (let i = 0; i < args.length; i++) {
-  const a = args[i];
-  if (a === '--zip') opt.zips.push(args[++i]);
-  else if (a === '--out') opt.out = args[++i];
-  else if (a === '--days') opt.days = +args[++i];
-  else if (a === '--today') opt.today = args[++i];
-  else if (a === '--cache') opt.cache = args[++i];
-  else { console.error(`Nieznany argument: ${a}`); process.exit(2); }
+function parseArgs(args) {
+  const opt = { zips: [], out: 'app/data', days: 14, today: null, cache: '.cache' };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--zip') opt.zips.push(args[++i]);
+    else if (a === '--out') opt.out = args[++i];
+    else if (a === '--days') opt.days = +args[++i];
+    else if (a === '--today') opt.today = args[++i];
+    else if (a === '--cache') opt.cache = args[++i];
+    else { console.error(`Nieznany argument: ${a}`); process.exit(2); }
+  }
+  return opt;
 }
 
 // ---------- daty (strefa Europe/Warsaw) ----------
@@ -49,10 +55,15 @@ const addDays = (s, n) => utcToYmd(ymdToUTC(s) + n * 86400000);
 const weekday = (s) => (new Date(ymdToUTC(s)).getUTCDay() + 6) % 7; // 0 = poniedziałek
 
 // ---------- pobieranie ----------
+/**
+ * @typedef {{fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void>, log?: {log: Function, warn: Function}}} NetDeps
+ *   sieć, czekanie i log – testy podstawiają swoje
+ */
+
 // check(buf) rzuca, gdy treść jest zła – działa wewnątrz ponawianej próby
-function fetchBuf(url, label, check = () => {}) {
+function fetchBuf(url, label, check, { fetchImpl = fetch, sleep, log = console } = {}) {
   return withRetry(async () => {
-    const res = await fetch(url, {
+    const res = await fetchImpl(url, {
       headers: { 'User-Agent': UA, Accept: 'application/octet-stream,*/*' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -60,7 +71,7 @@ function fetchBuf(url, label, check = () => {}) {
     const buf = Buffer.from(await res.arrayBuffer());
     check(buf);
     return { buf, headers: res.headers };
-  }, { delays: RETRY_DELAYS_MS, label, shouldRetry: shouldRetryHttp });
+  }, { delays: ZTM_DELAYS_MS, label, shouldRetry: shouldRetryHttp, sleep, log });
 }
 
 // strona błędu potrafi przyjść z kodem 200
@@ -68,8 +79,19 @@ function assertZip(buf) {
   if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) throw new Error('odpowiedź nie jest plikiem ZIP');
 }
 
-async function listRemoteFeeds() {
-  const { buf } = await fetchBuf(LIST_URL, 'lista plików');
+function assertFeedList(buf) {
+  if (!FEED_NAME_RE.test(buf.toString('utf8'))) throw new Error('strona bez nazw plików z rozkładem');
+}
+
+/**
+ * Lista plików z rozkładem ze strony ZTM.
+ * @param {NetDeps} [deps]
+ * @returns {Promise<{name: string, start: string, end: string, published: string}[]>} co najmniej jeden plik
+ * @throws {Error} strona niedostępna albo bez żadnej nazwy pliku także po ponowieniach
+ */
+export async function listRemoteFeeds(deps = {}) {
+  const { log = console } = deps;
+  const { buf } = await fetchBuf(LIST_URL, 'lista plików', assertFeedList, deps);
   const html = buf.toString('utf8');
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
   const re = /(\d{8})_(\d{8})\.zip\s+[\d.,]+\s*[KMG]?B\s+(\d{2})\.(\d{2})\.(\d{4}),?\s+(\d{2}):(\d{2}):(\d{2})/g;
@@ -84,25 +106,52 @@ async function listRemoteFeeds() {
   }
   if (!feeds.length) {
     // Układ strony się zmienił? Bierzemy same nazwy plików; jako „datę publikacji” przyjmujemy początek ważności.
-    for (const x of html.matchAll(/(\d{8})_(\d{8})\.zip/g)) {
+    for (const x of html.matchAll(new RegExp(FEED_NAME_RE, 'g'))) {
       const name = x[0];
       if (seen.has(name)) continue;
       seen.add(name);
       feeds.push({ name, start: x[1], end: x[2], published: `${x[1]}000000` });
     }
-    console.warn(`UWAGA: nie rozpoznano tabeli plików na ${LIST_URL} – użyto ${feeds.length} nazw z linków.`);
+    log.warn(`UWAGA: nie rozpoznano tabeli plików na ${LIST_URL} – użyto ${feeds.length} nazw z linków.`);
   }
   return feeds;
 }
 
-async function getFeedBuffer(name) {
-  fs.mkdirSync(opt.cache, { recursive: true });
-  const p = path.join(opt.cache, name);
+/**
+ * Plik ZIP z rozkładem: z pamięci na dysku albo pobrany i do niej zapisany.
+ * @param {string} name nazwa pliku z listy ZTM
+ * @param {string} cacheDir katalog pamięci
+ * @param {NetDeps} [deps]
+ * @returns {Promise<Buffer>}
+ */
+export async function getFeedBuffer(name, cacheDir, deps = {}) {
+  const { log = console } = deps;
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const p = path.join(cacheDir, name);
   if (fs.existsSync(p) && fs.statSync(p).size > 1000) return fs.readFileSync(p);
-  console.log(`  pobieram ${name}…`);
-  const { buf } = await fetchBuf(`${FILE_URL}?file=${encodeURIComponent(name)}`, name, assertZip);
+  log.log(`  pobieram ${name}…`);
+  const { buf } = await fetchBuf(`${FILE_URL}?file=${encodeURIComponent(name)}`, name, assertZip, deps);
   fs.writeFileSync(p, buf);
   return buf;
+}
+
+/**
+ * Pliki do wyboru: lista ze strony ZTM, a gdy jej nie ma – jeden najnowszy plik (od razu z treścią w buf).
+ * @param {NetDeps} [deps]
+ * @returns {Promise<{name: string, start: string, end: string, published: string, buf?: Buffer}[]>}
+ */
+export async function obtainFeeds(deps = {}) {
+  const { log = console } = deps;
+  try {
+    const feeds = await listRemoteFeeds(deps);
+    log.log(`Lista plików ZTM: ${feeds.length} pozycji, najnowszy ${feeds[0].name}`);
+    return feeds;
+  } catch (e) {
+    log.warn(`UWAGA: nie udało się pobrać listy plików (${e.message}) – biorę najnowszy plik.`);
+  }
+  const { buf, headers } = await fetchBuf(FILE_URL, 'najnowszy plik', assertZip, deps);
+  const m = FEED_NAME_RE.exec(headers.get('content-disposition') || '');
+  return [{ name: m ? m[0] : 'latest.zip', start: m ? m[1] : '00000000', end: m ? m[2] : '99999999', published: '99999999999999', buf }];
 }
 
 // ---------- wybór plików na każdy dzień ----------
@@ -247,7 +296,7 @@ function loadFeed(buf, feedName, datesForFeed) {
 }
 
 // ---------- główny przebieg ----------
-async function main() {
+async function main(opt) {
   const today = opt.today || warsawToday();
   console.log(`Dzisiaj (Warszawa): ${today}`);
 
@@ -267,19 +316,7 @@ async function main() {
       return { name: path.basename(p), start, end, published: String(i).padStart(14, '0'), buf };
     });
   } else {
-    try {
-      feeds = await listRemoteFeeds();
-      console.log(`Lista plików ZTM: ${feeds.length} pozycji, najnowszy ${feeds[0]?.name}`);
-    } catch (e) {
-      console.warn(`UWAGA: nie udało się pobrać listy plików (${e.message}) – biorę najnowszy plik.`);
-      feeds = [];
-    }
-    if (!feeds.length) {
-      const { buf, headers } = await fetchBuf(FILE_URL, 'najnowszy plik', assertZip);
-      const cd = headers.get('content-disposition') || '';
-      const m = /(\d{8})_(\d{8})\.zip/.exec(cd);
-      feeds = [{ name: m ? m[0] : 'latest.zip', start: m ? m[1] : '00000000', end: m ? m[2] : '99999999', published: '99999999999999', buf }];
-    }
+    feeds = await obtainFeeds();
   }
 
   const byDate = assignDates(feeds, today, opt.days);
@@ -299,7 +336,7 @@ async function main() {
     .sort((a, b) => (a.published < b.published ? -1 : 1));
   const parsed = [];
   for (const f of chosenFeeds) {
-    const buf = f.buf || (await getFeedBuffer(f.name));
+    const buf = f.buf || (await getFeedBuffer(f.name, opt.cache));
     const dates = new Set([...byDate].filter(([, n]) => n === f.name).map(([d]) => d));
     const t0 = Date.now();
     const p = loadFeed(buf, f.name, dates);
@@ -431,4 +468,7 @@ async function main() {
   if (nonMonotonic) console.warn(`  Uwaga: ${nonMonotonic} kursów z malejącymi godzinami`);
 }
 
-main().catch((e) => { console.error('BŁĄD:', e.message); process.exit(1); });
+// uruchomione jako skrypt (a nie zaimportowane przez testy)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(parseArgs(process.argv.slice(2))).catch((e) => { console.error('BŁĄD:', e.message); process.exit(1); });
+}
