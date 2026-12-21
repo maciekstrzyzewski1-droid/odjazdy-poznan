@@ -14,7 +14,8 @@ w wybranym promieniu (np. 400 m) do celu (np. „Praca”) – także te, które
   dotarcia; liczy się do „najszybciej”, ale nie przygasza kursów. Widoczny, gdy pieszo to najwyżej 45 min albo gdy
   pieszo dotrzesz najwcześniej. Wyłączysz go w Ustawieniach („Pokazuj dojście pieszo jako opcję”).
 - **W pobliżu**: wszystkie odjazdy z przystanków wokół Ciebie (promień 100–1000 m).
-- **Szukaj**: jedno pole na przystanki, pinezki i adresy Poznania (po początkach słów, bez polskich znaków też działa).
+- **Szukaj**: jedno pole na przystanki, pinezki i adresy Poznania (po początkach słów, przystanki także po środku słowa:
+  „aponiera” → Rondo Kaponiera; bez polskich znaków też działa).
   Pamięta to, co wybierasz (często i niedawno na górze); historia zostaje w telefonie, można ją wyczyścić.
   Ulica wybrana bez numeru wpisuje się do pola i czeka na numer. Tablica przystanku ma filtr słupków i „Dokąd?”.
 - **Mapa** z kolorowymi pinezkami (8 kolorów): przytrzymaj mapę albo użyj „+”. Stuknięcie pinezki pokazuje wszystkie opcje
@@ -25,20 +26,23 @@ w wybranym promieniu (np. 400 m) do celu (np. „Praca”) – także te, które
 - **Na żywo**: opóźnienia z GTFS-RT ZTM (co 20 s), „zbliża się do: …”, numer pojazdu, odległość pojazdu od Twojego
   przystanku z GPS; kurs, który już minął przystanek, znika – chyba że GPS pokazuje, że pojazd wciąż przy nim stoi.
 - **Offline**: cały rozkład miasta (~0,2 MB po kompresji) jest zapisywany w telefonie; lista adresów dochodzi przy
-  pierwszym wyszukiwaniu i potem też działa bez internetu. Mapa (kafelki) wymaga internetu.
+  pierwszym wyszukiwaniu i potem też działa bez internetu. Mapa bez internetu też się otwiera i pokazuje pinezki,
+  ale podkładu może brakować (aplikacja nie zapisuje kafelków OpenStreetMap).
 
 ## Skąd dane
 
 Otwarte dane ZTM Poznań: rozkład GTFS (`https://www.ztm.poznan.pl/otwarte-dane/gtfsfiles/`) i GTFS-RT
 (`https://www.ztm.poznan.pl/otwarte-dane/gtfs-rt/`). ZTM publikuje nowy plik co 2–4 dni, każdy na ok. 2 tygodnie,
 a najnowszy często obowiązuje dopiero od jutra – skrypt `scripts/build-data.mjs` dla każdego dnia wybiera
-najnowszy plik obejmujący ten dzień i łączy je.
+najnowszy plik obejmujący ten dzień i łączy je. Gdy serwer ZTM chwilowo nie odpowiada, każde pobranie jest ponawiane
+(po 5, 15, 45 i 120 s); jeśli to nie pomoże, na stronie zostaje poprzednia wersja.
 
 Serwery ZTM nie wysyłają nagłówków CORS, dlatego przeglądarka nie może pobierać danych bezpośrednio:
 rozkład jest przetwarzany wcześniej (GitHub Actions), a dane na żywo idą przez mały pośrednik.
 
-Adresy pochodzą z Państwowego Rejestru Granic (PRG, GUGiK; usługa WFS). Pobiera je wyłącznie CI
-(`scripts/build-addr.mjs`), a telefon dostaje gotowy plik z tej samej strony – wpisywany tekst nigdzie nie wychodzi.
+Adresy pochodzą z Państwowego Rejestru Granic (PRG, GUGiK; usługa WFS). Pobiera je skrypt `scripts/build-addr.mjs` –
+w CI albo na komputerze. Telefon nigdy nie łączy się z PRG: dostaje gotowy plik z tej samej strony co aplikacja,
+a wpisywany tekst nigdzie nie wychodzi.
 
 Znane ograniczenia wyszukiwarki:
 
@@ -76,7 +80,7 @@ Testy: `node --test "tests/*.test.mjs"`.
    a gdy jej nie ma – aplikacja bez adresów.
 3. **Dane na żywo (opcjonalnie)**: wdroż `worker/` na Cloudflare Workers (darmowy plan wystarczy z ogromnym zapasem):
    `npx wrangler deploy` w katalogu `worker/` (w `wrangler.toml` ustaw `ALLOWED_ORIGINS` na adres strony).
-   Worker przekazuje tylko dwa stałe pliki ZTM i trzyma je w pamięci przez 10 s (Cache API nie działa na `*.workers.dev`).
+   Worker przekazuje tylko trzy stałe pliki ZTM i trzyma je w pamięci przez 10 s (Cache API nie działa na `*.workers.dev`).
    Adres workera + `/rt/feeds` (opóźnienia i pozycje pojazdów w jednym pliku) wpisz w GitHubie jako zmienną repozytorium `RT_URL`
    (Settings → Secrets and variables → Actions → Variables) albo w aplikacji: Ustawienia → Dane na żywo.
 4. Na telefonie otwórz stronę i wybierz „Dodaj do ekranu głównego”.
@@ -101,11 +105,11 @@ aplikacja pokaże baner „rozkład nieaktualny”; wtedy Actions → Run workfl
 |---|---|
 | `scripts/build-data.mjs` | pobiera GTFS, wybiera pliki na dni, kompresuje do `app/data/` |
 | `scripts/build-addr.mjs` | pobiera adresy z PRG (kopia w `.cache/addr`), sprawdza je i dopisuje plik do `app/data/` i `meta.json` |
-| `scripts/lib/` | czytanie ZIP, CSV i odpowiedzi PRG, format pliku adresów |
+| `scripts/lib/` | czytanie ZIP, CSV i odpowiedzi PRG, format pliku adresów, ponawianie pobrań |
 | `app/engine.js` | silnik: odjazdy, połączenia, czas Europe/Warsaw, dekoder GTFS-RT, szacunek dojścia pieszo |
 | `app/util.js` | drobne narzędzia bez DOM: `esc`, formatowanie odległości, rodzaj linii, znaczek linii |
 | `app/state.js` | stan użytkownika: domyślne ustawienia i sprawdzanie danych z pamięci lub z pliku ustawień |
-| `app/rows.js` | szablony wierszy wyników (odjazd, połączenie, przesiadka, „Pieszo”, rozwinięcie kursu) |
+| `app/rows.js` | szablony wierszy wyników (odjazd, połączenie, przesiadka, „Pieszo”, rozwinięcie kursu), karta zgody na lokalizację |
 | `app/search.js` | historia wyszukiwania i kolejność podpowiedzi (bez DOM) |
 | `app/search-ui.js` | pole wyszukiwania: żetony „Ostatnio” i lista podpowiedzi |
 | `app/addr.js` | odczyt pliku adresów, wyszukiwanie ulic i numerów, najbliższy adres |
