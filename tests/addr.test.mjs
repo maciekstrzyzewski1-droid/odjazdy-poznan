@@ -54,8 +54,8 @@ const q2 = (s, limit) => searchAddr(idx2, normalize(s).split(' ').filter(Boolean
 test('szukanie: najpierw ulice, których nazwa zaczyna się od zapytania, potem alfabetycznie', () => {
   assert.deepEqual(q2('marcin'), ['Marcinkowskiego', 'Aleja Marcina']);
 });
-test('szukanie: numer, który jest też początkiem słowa ulicy – najpierw ulica, potem adresy', () => {
-  assert.deepEqual(q2('3 maja 3'), ['3 Maja', '3 Maja 3', '3 Maja 30']);
+test('szukanie: „3” z nazwy ulicy pasuje raz – drugie „3” to już numer', () => {
+  assert.deepEqual(q2('3 maja 3'), ['3 Maja 3', '3 Maja 30']);
   assert.deepEqual(q2('3 maja'), ['3 Maja']);
 });
 test('szukanie: numer dokładny przed numerami od niego się zaczynającymi, potem kolejność ulic i numerów', () => {
@@ -67,7 +67,7 @@ test('szukanie: numer z ukośnikiem znajduje się także po wpisaniu ukośnika',
 });
 test('szukanie: limit wyników', () => {
   assert.deepEqual(q2('pol 1', 2), ['Półwiejska 1', 'Polna 14']);
-  assert.deepEqual(q2('3 maja 3', 2), ['3 Maja', '3 Maja 3']);
+  assert.deepEqual(q2('3 maja 3', 1), ['3 Maja 3']);
   assert.deepEqual(q2('m', 1), ['Marcinkowskiego']);
 });
 test('szukanie: sam numer bez ulicy nic nie daje', () => {
@@ -75,6 +75,39 @@ test('szukanie: sam numer bez ulicy nic nie daje', () => {
   assert.deepEqual(q2('12'), []);
   // „3” jest początkiem słowa ulicy „3 Maja”, więc to wiersz ulicy, a nie numer
   assert.deepEqual(q2('3'), ['3 Maja']);
+});
+
+// Trzecia fikstura: numery z literą i ukośnikiem, ulice z liczbą w nazwie, ulica o dwóch słowach na tę samą literę.
+const PTS3 = ['2', '2/4', '2/4a', '4', '24', '40'].map((hn, i) => P('23 Lutego', hn, 52.41 + i * 1e-3, 16.93))
+  .concat(['4', '46', '46a', '46A/1', '46b', '460'].map((hn, i) => P('Jana Henryka Dąbrowskiego', hn, 52.42 + i * 1e-3, 16.90)))
+  .concat([P('Dywizjonu 303', '30', 52.43, 16.95), P('Dywizjonu 303', '3', 52.44, 16.95), P('Jana i Jędrzeja Śniadeckich', '1', 52.45, 16.90)]);
+const idx3 = decodeAddr(packAddr(PTS3, 'x'));
+const q3 = (s, limit) => searchAddr(idx3, normalize(s).split(' ').filter(Boolean), limit).map((h) => h.label || h.name);
+
+test('szukanie: numer z literą wpisaną po spacji', () => {
+  assert.deepEqual(q3('dąbrowskiego 46 a'), ['Jana Henryka Dąbrowskiego 46a', 'Jana Henryka Dąbrowskiego 46A/1']);
+  assert.deepEqual(q3('dąbrowskiego 46 a'), q3('dąbrowskiego 46a'));
+  assert.deepEqual(q3('23 lutego 2/4 a'), ['23 Lutego 2/4a']);
+  assert.deepEqual(q3('dąbrowskiego 46 c'), []);   // takiego numeru nie ma
+  assert.deepEqual(q3('dąbrowskiego 4 6'), []);    // odstęp między cyframi to nie jeden numer („46”)
+});
+test('szukanie: numer z ukośnikiem na ulicy z liczbą w nazwie', () => {
+  assert.deepEqual(q3('23 lutego 2/4'), ['23 Lutego 2/4', '23 Lutego 2/4a']);
+  assert.deepEqual(q3('23 lutego 2'), ['23 Lutego 2', '23 Lutego 2/4', '23 Lutego 2/4a', '23 Lutego 24']);
+});
+test('szukanie: jedno słowo ulicy odpowiada tylko jednemu słowu zapytania', () => {
+  assert.deepEqual(q3('dywizjonu 303'), ['Dywizjonu 303']);
+  assert.deepEqual(q3('dywizjonu 303 3'), ['Dywizjonu 303 3', 'Dywizjonu 303 30']);
+  assert.deepEqual(q3('j ja'), ['Jana i Jędrzeja Śniadeckich']); // „j” nie zabiera słowa, którego potrzebuje dłuższe „ja”
+  assert.deepEqual(q3('jan jan'), []);
+});
+test('każdy adres z fikstur, wpisany w całości, znajduje sam siebie', () => {
+  for (const [index, points] of [[idx, PTS], [idx2, PTS2], [idx3, PTS3]]) {
+    for (const { street, hn } of points.filter((p) => p.street)) {
+      const label = `${street} ${hn}`;
+      assert.equal(searchAddr(index, normalize(label).split(' '))[0].label, label);
+    }
+  }
 });
 test('najbliższy adres w promieniu', () => {
   assert.equal(nearestAddr(idx, 52.40021, 16.92682, 40).label, 'Półwiejska 42');

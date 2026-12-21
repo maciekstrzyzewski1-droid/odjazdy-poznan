@@ -27,14 +27,25 @@ export function decodeAddr(file) {
   return { count: total, streets, norm, words: norm.map((n) => n.split(' ')), start, hn, lat, lon };
 }
 
-const wordsMatch = (street, qWords) => qWords.every((w) => street.some((sw) => sw.startsWith(w)));
+// Każde słowo zapytania jest początkiem innego słowa ulicy („23 lutego 2” to nie „23 Lutego” – „2” to już numer).
+// Słowa zapytania od najdłuższego: krótsze ma do wyboru wszystko, co dłuższe („j ja” → Jędrzeja, Jana), więc nie trzeba się cofać.
+function wordsMatch(street, longestFirst) {
+  if (longestFirst.length > street.length) return false;
+  const used = new Set();
+  return longestFirst.every((w) => {
+    const at = street.findIndex((sw, i) => !used.has(i) && sw.startsWith(w));
+    used.add(at);
+    return at >= 0;
+  });
+}
 
 // indeksy ulic pasujących do słów; najpierw te, których nazwa zaczyna się od całego zapytania, potem kolejność alfabetyczna
 function matchStreets(index, qWords) {
   const whole = qWords.join(' ');
+  const longestFirst = [...qWords].sort((a, b) => b.length - a.length);
   const first = [], rest = [];
   for (let i = 0; i < index.streets.length; i++) {
-    if (!wordsMatch(index.words[i], qWords)) continue;
+    if (!wordsMatch(index.words[i], longestFirst)) continue;
     (index.norm[i].startsWith(whole) ? first : rest).push(i);
   }
   return first.concat(rest);
@@ -54,16 +65,18 @@ function addrHit(index, s, i) {
 }
 
 const startsWithDigit = (w) => /^\d/.test(w);
-// numer w postaci zapytania: normalize(hn); zwykłe numery („12”, „2A”) bez kosztownego normalize
+// „46 a” to numer 46a; odstęp między cyframi zostaje, bo zastępuje ukośnik („2 4” to 2/4, a nie 24)
+const joinLetters = (num) => num.replace(/(\d) (?=[a-z])/g, '$1');
+// numer w postaci zapytania: normalize(hn) bez odstępu przed literą; zwykłe numery („12”, „2A”) bez kosztownego normalize
 const SIMPLE_HN = /^[0-9a-z]+$/i;
-const hnKey = (hn) => (SIMPLE_HN.test(hn) ? hn.toLowerCase() : normalize(hn));
+const hnKey = (hn) => (SIMPLE_HN.test(hn) ? hn.toLowerCase() : joinLetters(normalize(hn)));
 
 // podział zapytania na ulicę i numer: największe k, przy którym słowo k zaczyna się cyfrą, a słowa przed nim pasują do ulicy
 function splitStreetNumber(index, qWords) {
   for (let k = qWords.length - 1; k >= 1; k--) {
     if (!startsWithDigit(qWords[k])) continue;
     const streets = matchStreets(index, qWords.slice(0, k));
-    if (streets.length) return { streets, num: qWords.slice(k).join(' ') };
+    if (streets.length) return { streets, num: joinLetters(qWords.slice(k).join(' ')) };
   }
   return null;
 }
@@ -84,11 +97,12 @@ function addrHits(index, streets, num, limit) {
 
 /**
  * Szuka po początkach słów (bez polskich znaków i wielkości liter).
- * Wiersze ulic: każde słowo jest początkiem słowa nazwy ulicy; najpierw ulice, których nazwa zaczyna się od całego zapytania,
- * potem alfabetycznie. Wiersze adresów: zapytanie dzielone na ulicę i numer przy największym k, przy którym słowo k zaczyna się
- * cyfrą, a słowa przed nim pasują do ulicy; numer = słowa od k (połączone spacją) jako początek normalize(hn), więc „12/1”
- * znajduje „12/14”. Najpierw numery dokładne, potem początki; dalej kolejność ulic jak wyżej i kolejność numerów.
- * Gdy są wiersze ulic, adresy dochodzą za nimi tylko wtedy, gdy ostatnie słowo zaczyna się cyfrą („3 maja 3”).
+ * Wiersze ulic: każde słowo jest początkiem innego słowa nazwy ulicy; najpierw ulice, których nazwa zaczyna się od całego
+ * zapytania, potem alfabetycznie. Wiersze adresów: zapytanie dzielone na ulicę i numer przy największym k, przy którym słowo k
+ * zaczyna się cyfrą, a słowa przed nim pasują do ulicy; numer = słowa od k jako początek normalize(hn), więc „12/1” znajduje
+ * „12/14”. Odstęp między cyfrą a literą się nie liczy („46 a” znajduje „46a”). Najpierw numery dokładne, potem początki;
+ * dalej kolejność ulic jak wyżej i kolejność numerów.
+ * Gdy są wiersze ulic, adresy dochodzą za nimi tylko wtedy, gdy ostatnie słowo zaczyna się cyfrą („dywizjonu 3”).
  * Sam numer bez słów ulicy nie daje adresów. Wynik ucięty do limit.
  * @param {object} index AddrIndex z decodeAddr
  * @param {string[]} qWords słowa zapytania po normalize()
