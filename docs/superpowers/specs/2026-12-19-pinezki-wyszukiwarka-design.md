@@ -1,6 +1,8 @@
 # Pinezki, wyszukiwarka z pamięcią i adresy Poznania – projekt
 
-Stan: **zatwierdzony przez Maćka 19.12.2026** („Pasuje, ruszaj”). Kontynuacja `2026-12-01-pieszo-design.md`
+Stan: **zaimplementowane na gałęzi feat/pinezki, czeka na publikację** (projekt zatwierdzony przez Maćka 19.12.2026:
+„Pasuje, ruszaj”). Zmiana względem projektu: ulica wybrana bez numeru wpisuje nazwę ulicy do pola i czeka na numer.
+Kontynuacja `2026-12-01-pieszo-design.md`
 (wiersz „Pieszo”) i pierwszy krok pomysłu „Mapa dojazdu” z `2026-12-07-pomysly-mapa-dojazdu.md`.
 
 ## Po co
@@ -109,7 +111,8 @@ na pozycję i 200 pozycji (wypadają te z najniższym wynikiem). Usunięcie: ✕
 - **Kontrola danych:** liczba adresów 50 000–90 000, każda współrzędna w prostokącie Poznania (szer. 52,25–52,55, dł. 16,70–17,10),
   inaczej plik odrzucony (zostaje poprzednia kopia).
 - **W aplikacji:** plik wczytywany przy pierwszym wejściu w pole wyszukiwania, potem z pamięci podręcznej (offline).
-  Do tego czasu działają historia, pinezki i przystanki. Ulica bez numeru → jeden wiersz „Półwiejska” (środek ulicy);
+  Do tego czasu działają historia, pinezki i przystanki. Ulica bez numeru → jeden wiersz „Półwiejska” („ulica – wpisz numer”);
+  wybranie go wpisuje „Półwiejska ” do pola i czeka na numer (zmiana: środek długiej ulicy dawałby złe przystanki i czasy);
   numer z literą („2A”) dopasowuje się po początku („2” podpowiada 2, 2A, 2B…).
 - **Atrybucja:** w stopce i „O aplikacji”: „Adresy: Państwowy Rejestr Granic – GUGiK”.
 

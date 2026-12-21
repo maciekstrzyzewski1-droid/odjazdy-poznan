@@ -14,13 +14,18 @@ w wybranym promieniu (np. 400 m) do celu (np. „Praca”) – także te, które
   dotarcia; liczy się do „najszybciej”, ale nie przygasza kursów. Widoczny, gdy pieszo to najwyżej 45 min albo gdy
   pieszo dotrzesz najwcześniej. Wyłączysz go w Ustawieniach („Pokazuj dojście pieszo jako opcję”).
 - **W pobliżu**: wszystkie odjazdy z przystanków wokół Ciebie (promień 100–1000 m).
-- **Przystanki**: wyszukiwarka (bez polskich znaków też działa), tablica słupków, filtr „Dokąd?”.
+- **Szukaj**: jedno pole na przystanki, pinezki i adresy Poznania (po początkach słów, bez polskich znaków też działa).
+  Pamięta to, co wybierasz (często i niedawno na górze); historia zostaje w telefonie, można ją wyczyścić.
+  Ulica wybrana bez numeru wpisuje się do pola i czeka na numer. Tablica przystanku ma filtr słupków i „Dokąd?”.
+- **Mapa** z kolorowymi pinezkami (8 kolorów): przytrzymaj mapę albo użyj „+”. Stuknięcie pinezki pokazuje wszystkie opcje
+  dojazdu od Ciebie (albo z wybranego miejsca lub przystanku). Pinezka to to samo co „Miejsce”; można ją przypiąć na „Trasy”.
 - **Przesiadki**: obok połączeń bezpośrednich – opcje z jedną przesiadką (z dojściem do 250 m między słupkami),
   ale tylko gdy wyraźnie wygrywają (bezpośredni kurs wyjeżdżający nie wcześniej i najwyżej 2 min wolniejszy wygrywa).
   Przy opóźnieniu pierwszego kursu aplikacja ostrzega „przesiadka zagrożona”.
 - **Na żywo**: opóźnienia z GTFS-RT ZTM (co 20 s), „zbliża się do: …”, numer pojazdu, odległość pojazdu od Twojego
   przystanku z GPS; kurs, który już minął przystanek, znika – chyba że GPS pokazuje, że pojazd wciąż przy nim stoi.
-- **Offline**: cały rozkład miasta (~0,2 MB po kompresji) jest zapisywany w telefonie.
+- **Offline**: cały rozkład miasta (~0,2 MB po kompresji) jest zapisywany w telefonie; lista adresów dochodzi przy
+  pierwszym wyszukiwaniu i potem też działa bez internetu. Mapa (kafelki) wymaga internetu.
 
 ## Skąd dane
 
@@ -32,10 +37,25 @@ najnowszy plik obejmujący ten dzień i łączy je.
 Serwery ZTM nie wysyłają nagłówków CORS, dlatego przeglądarka nie może pobierać danych bezpośrednio:
 rozkład jest przetwarzany wcześniej (GitHub Actions), a dane na żywo idą przez mały pośrednik.
 
+Adresy pochodzą z Państwowego Rejestru Granic (PRG, GUGiK; usługa WFS). Pobiera je wyłącznie CI
+(`scripts/build-addr.mjs`), a telefon dostaje gotowy plik z tej samej strony – wpisywany tekst nigdzie nie wychodzi.
+
+Znane ograniczenia wyszukiwarki:
+
+- tylko adresy w mieście Poznaniu (bez Swarzędza, Lubonia i innych gmin);
+- punkty adresowe bez nazwy ulicy w PRG są pomijane (856 z 63 087, stan z 18.12.2026);
+- brak nazw sklepów, lokali i obiektów – tylko przystanki, adresy i Twoje pinezki.
+
 ## Uruchomienie lokalne
 
 ```bash
 node scripts/build-data.mjs
+```
+
+Adresy (opcjonalnie; zawsze po `build-data.mjs`, który zapisuje `meta.json` od nowa):
+
+```bash
+node scripts/build-addr.mjs
 ```
 
 ```bash
@@ -50,7 +70,10 @@ Testy: `node --test "tests/*.test.mjs"`.
 1. **Repozytorium na GitHubie** (publiczne – GitHub Pages w darmowym planie wymaga publicznego repo;
    w kodzie nie ma żadnych Twoich danych, miejsca i sekcje są tylko w telefonie).
 2. **Settings → Pages → Source: GitHub Actions.** Workflow `.github/workflows/deploy.yml` kilka razy dziennie
-   pobiera rozkład, uruchamia testy i publikuje `app/` pod `https://<login>.github.io/<repo>/`.
+   pobiera rozkład i adresy, uruchamia testy i publikuje `app/` pod `https://<login>.github.io/<repo>/`.
+   Adresy z PRG są pobierane najwyżej raz w tygodniu (między uruchomieniami trzyma je pamięć GitHub Actions).
+   Krok z adresami nigdy nie zatrzymuje publikacji rozkładu: przy błędzie idzie ostatnia dobra kopia,
+   a gdy jej nie ma – aplikacja bez adresów.
 3. **Dane na żywo (opcjonalnie)**: wdroż `worker/` na Cloudflare Workers (darmowy plan wystarczy z ogromnym zapasem):
    `npx wrangler deploy` w katalogu `worker/` (w `wrangler.toml` ustaw `ALLOWED_ORIGINS` na adres strony).
    Worker przekazuje tylko dwa stałe pliki ZTM i trzyma je w pamięci przez 10 s (Cache API nie działa na `*.workers.dev`).
@@ -77,10 +100,18 @@ aplikacja pokaże baner „rozkład nieaktualny”; wtedy Actions → Run workfl
 | Ścieżka | Co robi |
 |---|---|
 | `scripts/build-data.mjs` | pobiera GTFS, wybiera pliki na dni, kompresuje do `app/data/` |
+| `scripts/build-addr.mjs` | pobiera adresy z PRG (kopia w `.cache/addr`), sprawdza je i dopisuje plik do `app/data/` i `meta.json` |
+| `scripts/lib/` | czytanie ZIP, CSV i odpowiedzi PRG, format pliku adresów |
 | `app/engine.js` | silnik: odjazdy, połączenia, czas Europe/Warsaw, dekoder GTFS-RT, szacunek dojścia pieszo |
 | `app/util.js` | drobne narzędzia bez DOM: `esc`, formatowanie odległości, rodzaj linii, znaczek linii |
 | `app/state.js` | stan użytkownika: domyślne ustawienia i sprawdzanie danych z pamięci lub z pliku ustawień |
 | `app/rows.js` | szablony wierszy wyników (odjazd, połączenie, przesiadka, „Pieszo”, rozwinięcie kursu) |
+| `app/search.js` | historia wyszukiwania i kolejność podpowiedzi (bez DOM) |
+| `app/search-ui.js` | pole wyszukiwania: żetony „Ostatnio” i lista podpowiedzi |
+| `app/addr.js` | odczyt pliku adresów, wyszukiwanie ulic i numerów, najbliższy adres |
+| `app/pins.js` | pinezki: kolory i operacje na miejscach, sekcjach i historii |
+| `app/map-view.js` | zakładka „Mapa”: pinezki, położenie GPS, okienka z trasami |
+| `app/config.js` | adres pośrednika danych na żywo (w CI nadpisywany zmienną `RT_URL`) |
 | `app/app.js`, `style.css`, `index.html` | interfejs (PWA, bez frameworków) |
 | `app/sw.js` | tryb offline |
 | `server/dev-server.mjs` | serwer lokalny + pośrednik GTFS-RT |

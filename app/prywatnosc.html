@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Prywatność – Odjazdy Poznań</title>
-  <meta name="description" content="Polityka prywatności aplikacji Odjazdy Poznań: lokalizacja zostaje w telefonie, brak kont, reklam i analityki.">
+  <meta name="description" content="Polityka prywatności aplikacji Odjazdy Poznań: lokalizacja i historia wyszukiwania zostają w telefonie, brak kont, reklam i analityki.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'self'; form-action 'none'; object-src 'none'">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
@@ -18,8 +18,9 @@
 <body style="padding-bottom:0">
   <header class="top"><a class="back" href="./#/about" aria-label="Wróć do aplikacji" style="text-decoration:none">‹</a><h1>Prywatność</h1></header>
   <main>
-    <p><b>W skrócie:</b> aplikacja „Odjazdy Poznań” nie ma kont, reklam, analityki ani plików cookie. Twoja lokalizacja
-      i zapisane miejsca zostają w telefonie. Autor nie zbiera ani nie przechowuje danych osobowych użytkowników.</p>
+    <p><b>W skrócie:</b> aplikacja „Odjazdy Poznań” nie ma kont, reklam, analityki ani plików cookie. Twoja lokalizacja,
+      zapisane miejsca (pinezki) i historia wyszukiwania zostają w telefonie; serwer map widzi tylko, jaki fragment mapy
+      się wczytuje (szczegóły niżej). Autor nie zbiera ani nie przechowuje danych osobowych użytkowników.</p>
 
     <h2>Kto odpowiada za aplikację</h2>
     <p>Autor aplikacji – właściciel konta GitHub
@@ -29,25 +30,44 @@
 
     <h2>Lokalizacja</h2>
     <ul>
-      <li>Aplikacja prosi o lokalizację tylko w widokach, które jej potrzebują („Moja lokalizacja”, „W pobliżu”), i dopiero po Twojej zgodzie.</li>
-      <li>Lokalizacja służy wyłącznie do znalezienia przystanków w wybranym promieniu i policzenia czasu dojścia. Obliczenia odbywają się w telefonie.</li>
-      <li>Lokalizacja <b>nie jest wysyłana</b> na żaden serwer ani zapisywana. Gdy zamkniesz widok lub aplikację, przestaje być odczytywana.</li>
+      <li>Aplikacja używa lokalizacji tylko tam, gdzie jest potrzebna (trasy i sekcje z „Moja lokalizacja”, „W pobliżu”, „Mapa”,
+        przycisk „Moja lokalizacja” w oknie miejsca), i dopiero po Twojej zgodzie.</li>
+      <li>Lokalizacja służy do znalezienia przystanków w wybranym promieniu, policzenia czasu dojścia i pokazania Twojej pozycji
+        na mapie. Obliczenia odbywają się w telefonie.</li>
+      <li>Aplikacja <b>nie wysyła</b> Twojej lokalizacji na żaden serwer i nie prowadzi jej zapisu. Zostaje zapisana tylko wtedy,
+        gdy zapiszesz ją jako miejsce (w telefonie). Gdy mapa pokazuje Twoją okolicę, serwer map widzi, który to fragment
+        (patrz „OpenStreetMap” niżej).</li>
+      <li>Gdy zamkniesz widok lub aplikację, lokalizacja przestaje być odczytywana.</li>
     </ul>
 
-    <h2>Zapisane miejsca, sekcje i ustawienia</h2>
-    <p>Są przechowywane tylko w pamięci przeglądarki na tym urządzeniu (localStorage). Nie trafiają na żaden serwer.
-      „Eksportuj” tworzy plik na Twoim urządzeniu. Aby usunąć wszystko, wyczyść dane tej strony w ustawieniach przeglądarki
-      albo odinstaluj aplikację.</p>
+    <h2>Zapisane miejsca (pinezki), sekcje i ustawienia</h2>
+    <p>Są przechowywane tylko w pamięci przeglądarki na tym urządzeniu (localStorage). Aplikacja nie wysyła ich na żaden serwer.
+      „Eksportuj” w Ustawieniach tworzy na Twoim urządzeniu plik z miejscami, sekcjami, ustawieniami i historią wyszukiwania –
+      o tym, komu go przekażesz, decydujesz Ty. Aby usunąć wszystko z aplikacji, wyczyść dane tej strony w ustawieniach
+      przeglądarki albo odinstaluj aplikację (wyeksportowane pliki usuwasz osobno).</p>
+
+    <h2>Wyszukiwarka i historia wyszukiwania</h2>
+    <ul>
+      <li>Historia to wybrane przez Ciebie podpowiedzi (przystanki, pinezki, adresy, także otwarcie tras pinezki) i czas ich
+        użycia. Zostaje tylko w telefonie (i w pliku eksportu, jeśli go utworzysz).</li>
+      <li>Wyczyścisz ją w Ustawieniach przyciskiem „Wyczyść historię wyszukiwania”, a pojedynczą pozycję usuniesz znakiem ✕
+        przy podpowiedzi. Usunięcie pinezki usuwa też jej wpisy.</li>
+      <li>Lista adresów Poznania (źródło: Państwowy Rejestr Granic – GUGiK) jest pobierana z tej samej strony co aplikacja,
+        dopiero gdy jest potrzebna. Szukanie odbywa się w telefonie – <b>wpisywany tekst nie jest nigdzie wysyłany</b>.</li>
+    </ul>
 
     <h2>Usługi zewnętrzne, które widzą Twój adres IP</h2>
     <p>Żeby aplikacja działała, telefon łączy się z poniższymi serwerami. Jak każde połączenie w internecie, serwer widzi
-      Twój adres IP i informacje techniczne o przeglądarce. Żadne z tych zapytań nie zawiera Twojej lokalizacji ani zapisanych miejsc.</p>
+      Twój adres IP i informacje techniczne o przeglądarce. Zapytania do GitHub Pages i Cloudflare nie zawierają Twojej lokalizacji,
+      zapisanych miejsc ani wpisywanego tekstu; o mapie – niżej.</p>
     <ul>
       <li><b>GitHub Pages</b> (GitHub, Inc.) – pliki aplikacji i rozkładu jazdy.
         <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">Polityka prywatności GitHub</a>.</li>
       <li><b>Cloudflare</b> – pośrednik danych na żywo (opóźnienia i pozycje pojazdów z serwera ZTM Poznań). Zapytania nie mają parametrów;
         zapisywanie logów wywołań jest wyłączone. <a href="https://www.cloudflare.com/privacypolicy/" rel="noopener">Polityka prywatności Cloudflare</a>.</li>
-      <li><b>OpenStreetMap</b> – kafelki mapy, tylko gdy wybierasz miejsce na mapie. Serwer map widzi, jaki fragment mapy oglądasz.
+      <li><b>OpenStreetMap</b> – kafelki mapy. Wczytują się, gdy otwierasz zakładkę „Mapa” (także po wybraniu adresu lub pinezki
+        w wyszukiwarce) albo mapę miejsca (dodawanie i edycja). Serwer map widzi Twój adres IP i jaki fragment mapy się wczytuje –
+        może to być okolica Twojej lokalizacji, pinezki lub wybranego adresu.
         <a href="https://osmfoundation.org/wiki/Privacy_Policy" rel="noopener">Polityka prywatności OSMF</a>.</li>
     </ul>
 
@@ -58,7 +78,7 @@
       ani Miastem Poznań. Dane mogą być niepełne lub opóźnione – w razie wątpliwości obowiązuje rozkład na przystanku.</p>
 
     <h2>Zmiany</h2>
-    <p>Zmiany tej informacji będą widoczne w historii repozytorium aplikacji. Wersja z 19.11.2026.</p>
+    <p>Zmiany tej informacji będą widoczne w historii repozytorium aplikacji. Wersja z 22.12.2026.</p>
     <p><a class="link" href="./#/about">← Wróć do aplikacji</a></p>
   </main>
 </body>
