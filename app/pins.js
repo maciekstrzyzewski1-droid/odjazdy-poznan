@@ -1,9 +1,8 @@
 // Odjazdy Poznań – pinezki: kolory (z rzędem próbek jako HTML) i niemutujące operacje na miejscach, sekcjach i historii. Bez DOM.
-import { esc, PIN_COLORS, PIN_COLOR_NAMES, DEFAULT_PIN_COLOR } from './util.js';
+import { esc, PIN_COLORS, PIN_COLOR_NAMES, isPinColor } from './util.js';
 
 const isPlaceEp = (ep, id) => !!ep && ep.type === 'place' && ep.id === id;
 const isGpsToPin = (x, id) => !!x.from && x.from.type === 'gps' && isPlaceEp(x.to, id);
-const validColor = (c) => PIN_COLORS.some(([k]) => k === c);
 
 /**
  * Pierwszy nieużyty kolor w kolejności PIN_COLORS; gdy wszystkie użyte – najrzadziej używany (remis: kolejność PIN_COLORS).
@@ -48,7 +47,12 @@ export function swatchesHtml(selected, labelId) {
   return `<div class="swatches" role="radiogroup" aria-labelledby="${esc(labelId)}">${buttons.join('')}</div>`;
 }
 
-/** Czy miejsce ma sekcję „Moja lokalizacja → to miejsce”. */
+/**
+ * Czy miejsce ma sekcję „Moja lokalizacja → to miejsce”.
+ * @param {object} S stan
+ * @param {string} id id miejsca
+ * @returns {boolean}
+ */
 export function isPinned(S, id) {
   return S.sections.some((x) => isGpsToPin(x, id));
 }
@@ -57,14 +61,25 @@ function homeSection(S, place, sectionId) {
   return { id: sectionId, name: '→ ' + place.name, from: { type: 'gps' }, to: { type: 'place', id: place.id }, rFrom: S.settings.radius, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep' };
 }
 
-/** Dodaje sekcję GPS → miejsce (gdy miejsce istnieje i jeszcze jej nie ma). */
+/**
+ * Dodaje sekcję GPS → miejsce na końcu listy; promienie z S.settings.radius.
+ * @param {object} S stan
+ * @param {string} id id miejsca
+ * @param {string} sectionId id nowej sekcji
+ * @returns {object} nowy stan; ten sam S, gdy miejsca nie ma albo jest już przypięte
+ */
 export function pinToHome(S, id, sectionId) {
   const place = S.places.find((p) => p.id === id);
   if (!place || isPinned(S, id)) return S;
   return { ...S, sections: [...S.sections, homeSection(S, place, sectionId)] };
 }
 
-/** Usuwa tylko sekcje GPS → to miejsce; sekcje z innym startem zostają. */
+/**
+ * Usuwa tylko sekcje GPS → to miejsce; sekcje z innym startem zostają.
+ * @param {object} S stan
+ * @param {string} id id miejsca
+ * @returns {object} nowy stan
+ */
 export function unpinFromHome(S, id) {
   return { ...S, sections: S.sections.filter((x) => !isGpsToPin(x, id)) };
 }
@@ -77,21 +92,32 @@ export function unpinFromHome(S, id) {
  * @returns {object} nowy stan
  */
 export function addPlace(S, place, { withSection = false, sectionId, radius } = {}) {
-  const added = { ...place, color: validColor(place.color) ? place.color : nextColor(S.places) };
+  const added = { ...place, color: isPinColor(place.color) ? place.color : nextColor(S.places) };
   const next = { ...S, places: [...S.places, added] };
   if (!withSection) return next;
   const base = radius == null ? next : { ...next, settings: { ...next.settings, radius } };
   return { ...next, sections: pinToHome(base, added.id, sectionId).sections };
 }
 
-/** Zmienia pola miejsca (id nie do zmiany); zły kolor w patchu jest ignorowany. */
+/**
+ * Zmienia pola miejsca. Id nie da się zmienić, a kolor spoza PIN_COLORS jest pomijany (zostaje dotychczasowy).
+ * @param {object} S stan
+ * @param {string} id id miejsca
+ * @param {{name?: string, lat?: number, lon?: number, color?: string}} patch pola do zmiany
+ * @returns {object} nowy stan
+ */
 export function updatePlace(S, id, patch) {
-  const { id: _ignored, ...rest } = patch;
-  if (rest.color !== undefined && !validColor(rest.color)) delete rest.color;
-  return { ...S, places: S.places.map((p) => (p.id === id ? { ...p, ...rest } : p)) };
+  const { id: _ignored, color, ...rest } = patch;
+  const changes = isPinColor(color) ? { ...rest, color } : rest;
+  return { ...S, places: S.places.map((p) => (p.id === id ? { ...p, ...changes } : p)) };
 }
 
-/** Usuwa miejsce, każdą sekcję, której start lub cel to to miejsce, i wpisy historii tego miejsca. */
+/**
+ * Usuwa miejsce, każdą sekcję, której start lub cel to to miejsce, i wpisy historii tego miejsca.
+ * @param {object} S stan (history może nie być)
+ * @param {string} id id miejsca
+ * @returns {object} nowy stan
+ */
 export function removePlace(S, id) {
   return {
     ...S,

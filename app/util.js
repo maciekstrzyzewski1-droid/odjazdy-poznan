@@ -58,13 +58,20 @@ export const PIN_COLORS = [['amber', '#ffb627'], ['red', '#e5484d'], ['green', '
 // nazwy dla czytników ekranu (aria-label próbek koloru)
 export const PIN_COLOR_NAMES = { amber: 'bursztynowy', red: 'czerwony', green: 'zielony', blue: 'niebieski', violet: 'fioletowy', pink: 'różowy', teal: 'morski', slate: 'grafitowy' };
 export const DEFAULT_PIN_COLOR = 'amber';
+/**
+ * Czy wartość jest kluczem koloru pinezki (jednym z PIN_COLORS).
+ * @param {unknown} c
+ * @returns {boolean}
+ */
+export const isPinColor = (c) => PIN_COLORS.some(([k]) => k === c);
 const INK_DARK = '#141414';
 const INK_LIGHT = '#ffffff';
 const INK_LUMINANCE_THRESHOLD = 0.4;
 const srgbToLinear = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
 /**
  * Kolor napisu na pinezce: ciemny na jasnym tle, biały na ciemnym (luminancja względna WCAG > 0,4 → ciemny).
- * @param {string} hex kolor tła, np. '#ffb627'
+ * Przyjmuje wyłącznie zapis sześciocyfrowy #rrggbb – skrót #rgb, #rrggbbaa i nazwy kolorów dają zły wynik.
+ * @param {string} hex kolor tła jako #rrggbb, np. '#ffb627'
  * @returns {'#141414'|'#ffffff'}
  */
 export function inkFor(hex) {

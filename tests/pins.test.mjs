@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { normalizeState } from '../app/state.js';
-import { PIN_COLORS, PIN_COLOR_NAMES, inkFor } from '../app/util.js';
+import { PIN_COLORS, PIN_COLOR_NAMES, inkFor, isPinColor } from '../app/util.js';
 import { addPlace, updatePlace, removePlace, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from '../app/pins.js';
 
 const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
@@ -34,6 +34,14 @@ test('removePlace: miejsce, sekcje (start i cel), historia; wejście bez zmian',
   assert.equal(JSON.stringify(S), before);
 });
 
+test('removePlace: stan bez historii → pusta historia, reszta jak zwykle', () => {
+  const { history: _none, ...rest } = base();
+  const R = removePlace(deepFreeze(rest), 'p1');
+  assert.deepEqual(R.history, []);
+  assert.deepEqual(R.places.map((p) => p.id), ['p2']);
+  assert.deepEqual(R.sections.map((x) => x.id), ['s3']);
+});
+
 test('isPinned / pinToHome / unpinFromHome', () => {
   const S = deepFreeze(base());
   assert.equal(isPinned(S, 'p1'), true);
@@ -55,6 +63,8 @@ test('addPlace: kolor, sekcja, promień', () => {
   assert.equal(B.places.at(-1).color, 'teal');
   assert.deepEqual([B.sections.at(-1).id, B.sections.at(-1).rFrom, B.sections.at(-1).rTo], ['sx', 300, 300]);
   assert.equal(B.settings.radius, 500);
+  const C = addPlace(S, { id: 'n', name: 'Nowa', lat: 1, lon: 2 }, { withSection: true, sectionId: 'sy' }); // bez radius → settings.radius
+  assert.deepEqual([C.sections.at(-1).id, C.sections.at(-1).rFrom, C.sections.at(-1).rTo], ['sy', 500, 500]);
   assert.equal(addPlace(S, { id: 'n', name: 'N', lat: 1, lon: 2, color: 'zielony' }).places.at(-1).color, 'green');
 });
 
@@ -63,6 +73,19 @@ test('updatePlace: patch, id i zły kolor ignorowane', () => {
   const U = updatePlace(S, 'p1', { name: 'Biuro', color: 'blue', id: 'zly' });
   assert.deepEqual(U.places[0], { id: 'p1', name: 'Biuro', lat: 52.4, lon: 16.9, color: 'blue' });
   assert.equal(updatePlace(S, 'p1', { color: 'x' }).places[0].color, 'amber');
+  // zły kolor (także undefined) nie blokuje reszty zmian i nie kasuje dotychczasowego koloru; patch zostaje nietknięty
+  for (const color of ['x', undefined]) {
+    const patch = deepFreeze({ name: 'Biuro', color });
+    assert.deepEqual(updatePlace(S, 'p1', patch).places[0], { id: 'p1', name: 'Biuro', lat: 52.4, lon: 16.9, color: 'amber' });
+  }
+});
+
+test('isPinColor: tylko klucze z PIN_COLORS', () => {
+  for (const [k, hex] of PIN_COLORS) {
+    assert.equal(isPinColor(k), true, k);
+    assert.equal(isPinColor(hex), false, hex);
+  }
+  for (const bad of ['', 'zielony', 'AMBER', 'toString', null, undefined, 0, ['amber']]) assert.equal(isPinColor(bad), false, String(bad));
 });
 
 test('nextColor', () => {

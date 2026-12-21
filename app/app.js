@@ -30,6 +30,8 @@ function save() {
 const $ = (sel, root = document) => root.querySelector(sel);
 const walkSecFor = (dist) => Math.round((dist * S.settings.detour) / S.settings.speed * 60);
 const fmtYmd = (y) => `${y.slice(6, 8)}.${y.slice(4, 6)}.${y.slice(0, 4)}`;
+const fmtTrips = (n) => `${n} ${plural(n, 'kurs', 'kursy', 'kursów')}`;
+const fmtPosts = (n) => `${n} ${plural(n, 'słupek', 'słupki', 'słupków')}`;
 
 let toastTimer = null;
 function toast(msg) {
@@ -349,7 +351,7 @@ function renderStatus() {
   const on = rtFresh();
   const txt = on ? 'na żywo' : rtOn() ? (RT.error ? 'bez danych na żywo' : 'łączę…') : 'rozkład';
   el.innerHTML = `<span class="pulse${on ? ' on' : ''}"></span>${txt}`;
-  el.title = on ? `Dane na żywo: ${RT.data.count} kursów` : RT.error ? `Dane na żywo niedostępne: ${RT.error}` : '';
+  el.title = on ? `Dane na żywo: ${fmtTrips(RT.data.count)}` : RT.error ? `Dane na żywo niedostępne: ${RT.error}` : '';
 }
 
 function dataBanner() {
@@ -473,7 +475,7 @@ function viewHome() {
           const res = runQuery(sec, now, Math.min(S.settings.window, 120));
           const n = res.rows ? ridesCount(res.rows) : 0;
           return resultsHtml(res, now, { limit: 4, compact: true })
-            + (res.rows ? `<div class="card-f"><span>${n} ${plural(n, 'kurs', 'kursy', 'kursów')} w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
+            + (res.rows ? `<div class="card-f"><span>${fmtTrips(n)} w ${Math.min(S.settings.window, 120)} min</span><a class="link" href="#/s/${esc(sec.id)}">Wszystkie →</a></div>` : '');
         })}
       </section>`;
     }
@@ -579,7 +581,7 @@ function viewNearby() {
       const A = areaFor(q.from, q.rFrom);
       if (!A.stops) return '';
       const names = [...new Set(A.stops.map((s) => TT.stops[s.i].name))];
-      return `<div class="hint" style="margin:-4px 2px 12px">${A.stops.length} słupków: ${esc(names.join(', '))}${A.acc ? ` · dokładność GPS ±${Math.round(A.acc)} m` : ''}</div>`;
+      return `<div class="hint" style="margin:-4px 2px 12px">${fmtPosts(A.stops.length)}: ${esc(names.join(', '))}${A.acc ? ` · dokładność GPS ±${Math.round(A.acc)} m` : ''}</div>`;
     })}
     <div class="card">${live('nearby', () => { const now = Date.now(); return resultsHtml(runQuery(q, now, Math.min(S.settings.window, 60)), now); })}</div>
     <button class="btn block" data-act="nearby-save">Zapisz jako sekcję</button>
@@ -672,13 +674,14 @@ function viewStop(name) {
 }
 
 // ---------- Ustawienia ----------
+const dataCounts = ({ stops, routes, trips }) => `${stops} ${plural(stops, 'przystanek', 'przystanki', 'przystanków')} · ${routes} ${plural(routes, 'linia', 'linie', 'linii')} · ${fmtTrips(trips)}`;
 function viewSettings() {
   const st = S.settings;
   const placeRows = S.places.map((p) => `<li class="tap" data-act="place-edit" data-id="${esc(p.id)}"><div class="grow"><div class="name">${colorDot(p)}${esc(p.name)}</div>
-      <div class="sub">${TT ? `${TT.nearStops(p.lat, p.lon, st.radius).length} słupków w promieniu ${fmtDist(st.radius)}` : ''}</div></div><span>✎</span></li>`).join('');
+      <div class="sub">${TT ? `${fmtPosts(TT.nearStops(p.lat, p.lon, st.radius).length)} w promieniu ${fmtDist(st.radius)}` : ''}</div></div><span>✎</span></li>`).join('');
   const secRows = S.sections.map((s, ix) => `<li><div class="grow tap" data-act="section-edit" data-id="${esc(s.id)}"><div class="name">${sectionDot(s)}${esc(s.name)}</div><div class="sub">${sectionSub(s)}</div></div>
       <button class="icon-btn" data-act="sec-up" data-id="${esc(s.id)}" aria-label="W górę" ${ix === 0 ? 'disabled' : ''}>↑</button></li>`).join('');
-  const rtState = () => (!S.settings.rt ? 'wyłączone' : !rtUrl() ? 'brak adresu pośrednika' : rtFresh() ? `działa (${RT.data.count} kursów, ${fmtHM(RT.fetchedAt)})` : RT.error ? `błąd: ${esc(RT.error)}` : 'łączę…');
+  const rtState = () => (!S.settings.rt ? 'wyłączone' : !rtUrl() ? 'brak adresu pośrednika' : rtFresh() ? `działa (${fmtTrips(RT.data.count)}, ${fmtHM(RT.fetchedAt)})` : RT.error ? `błąd: ${esc(RT.error)}` : 'łączę…');
   const html = `
     <h3 class="sec">Miejsca</h3>
     <ul class="list">${placeRows || '<li class="hint">Brak zapisanych miejsc.</li>'}</ul>
@@ -723,7 +726,7 @@ function viewSettings() {
       ${TT ? `<div class="hint">Obowiązuje: <b>${fmtYmd(TT.dates[0])}–${fmtYmd(TT.dates.at(-1))}</b><br>
         Pliki ZTM: ${META.feeds.map((f) => esc(f.name)).join(', ')}<br>
         Przygotowano: ${esc(new Date(META.generated).toLocaleString('pl-PL'))} · wersja ${esc(META.version)}<br>
-        ${META.counts.stops} przystanków · ${META.counts.routes} linii · ${META.counts.trips} kursów</div>` : ''}
+        ${dataCounts(META.counts)}</div>` : ''}
       <div class="btns" style="margin-top:12px"><button class="btn" data-act="update-data">Sprawdź aktualizację</button></div>
     </div>
 
@@ -806,7 +809,7 @@ function placeSheet(id, preset = {}) {
       if (st.lat == null) return;
       const near = TT ? TT.nearStops(st.lat, st.lon, r) : [];
       const names = [...new Set(near.map((s) => TT.stops[s.i].name))];
-      info.innerHTML = `${st.lat.toFixed(5)}, ${st.lon.toFixed(5)} · <b>${near.length} słupków</b> w promieniu ${fmtDist(r)}${names.length ? `: ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? '…' : ''}` : ''}`;
+      info.innerHTML = `${st.lat.toFixed(5)}, ${st.lon.toFixed(5)} · <b>${fmtPosts(near.length)}</b> w promieniu ${fmtDist(r)}${names.length ? `: ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? '…' : ''}` : ''}`;
       if (!map) return;
       const ll = [st.lat, st.lon];
       if (!marker) {
@@ -1066,7 +1069,8 @@ document.addEventListener('change', async (e) => {
       const text = await el.files[0].text();
       if (text.length > 1_000_000) throw new Error('Plik jest za duży');
       const data = normalizeState(JSON.parse(text));
-      if (!confirm(`Zastąpić obecne ustawienia? (${data.places.length} miejsc, ${data.sections.length} sekcji)`)) return;
+      const nPlaces = data.places.length, nSections = data.sections.length;
+      if (!confirm(`Zastąpić obecne ustawienia? (${nPlaces} ${plural(nPlaces, 'miejsce', 'miejsca', 'miejsc')}, ${nSections} ${plural(nSections, 'sekcja', 'sekcje', 'sekcji')})`)) return;
       S = data; save(); applyTheme(); render(); toast('Zaimportowano');
     } catch (err) { toast(`Nie udało się zaimportować: ${err.message}`); }
     el.value = '';

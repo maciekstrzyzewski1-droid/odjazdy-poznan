@@ -20,6 +20,7 @@
   --sub-bg: #2e8b6e;  --sub-fg: #ffffff;
   --radius: 14px;
   --tabs-h: 56px;
+  --top-h: 41px; /* nagłówek bez przycisku wstecz: 10 + 20 + 10 + obramowanie 1 */
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -69,6 +70,17 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px 24px; }
 body:has(> main.full) { height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(var(--tabs-h) + var(--safe-b)); }
 main.full { flex: 1; min-height: 0; width: 100%; max-width: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .mapfull { flex: 1; min-height: 0; background: var(--panel-2); }
+/* bez :has() (Chrome < 105, Firefox < 121) body nie jest kolumną flex i mapa miałaby 0 px – wysokość liczymy z nagłówka i paska.
+   Ujemny margines zdejmuje z body zapas ponad wysokość paska (68 px − --tabs-h), żeby strona się nie przewijała. */
+@supports not selector(:has(*)) {
+  .top { min-height: calc(var(--top-h) + var(--safe-t)); }
+  main.full {
+    --screen-h: 100vh; margin-bottom: calc(var(--tabs-h) - 68px);
+    height: calc(var(--screen-h) - var(--top-h) - var(--safe-t) - var(--tabs-h) - var(--safe-b));
+  }
+  /* osobno, bo Chrome zna dvh dopiero od 108, a błędna jednostka obok var() nie wraca do wcześniejszej deklaracji, tylko daje auto */
+  @supports (height: 100dvh) { main.full { --screen-h: 100dvh; } }
+}
 .banner { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; }
 .banner.warn { border-color: color-mix(in srgb, var(--late) 55%, var(--line)); }
 .banner.err { border-color: color-mix(in srgb, var(--danger) 60%, var(--line)); }
