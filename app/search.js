@@ -14,8 +14,8 @@ const SUB = { stop: 'przystanek', place: 'pinezka', addr: 'adres', street: 'ulic
 
 /**
  * @typedef {{k: 'stop'|'place'|'addr', id: string, label: string, lat?: number, lon?: number, t: number[]}} HistoryItem
- * @typedef {{k: 'stop'|'place'|'addr'|'street', id: string, label: string, sub: string, lat?: number, lon?: number, hist: boolean}} Suggestion
- *   lat/lon bywają puste tylko w pozycjach z historii zapisanych bez współrzędnych
+ * @typedef {{k: 'stop'|'place'|'addr'|'street', id: string, label: string, sub: string, lat?: number, lon?: number, color?: string, hist: boolean}} Suggestion
+ *   lat/lon bywają puste tylko w pozycjach z historii zapisanych bez współrzędnych; color (klucz PIN_COLORS) mają tylko pinezki
  */
 
 /**
@@ -106,7 +106,7 @@ const wordsMatch = (label, words) => {
 function fromHistory(h, placeById) {
   if (h.k === 'place') {
     const p = placeById.get(h.id);
-    return p ? { k: 'place', id: p.id, label: p.name, sub: SUB.place, lat: p.lat, lon: p.lon, hist: true } : null;
+    return p ? { k: 'place', id: p.id, label: p.name, sub: SUB.place, lat: p.lat, lon: p.lon, color: p.color, hist: true } : null;
   }
   return { k: h.k, id: h.id, label: h.label, sub: SUB[h.k], lat: h.lat, lon: h.lon, hist: true };
 }
@@ -120,7 +120,7 @@ function fromHistory(h, placeById) {
  * @param {string} q tekst wpisany w pole
  * @param {object} ctx źródła podpowiedzi
  * @param {HistoryItem[]} ctx.history historia wyszukiwania
- * @param {{id: string, name: string, lat: number, lon: number}[]} ctx.places pinezki
+ * @param {{id: string, name: string, lat: number, lon: number, color: string}[]} ctx.places pinezki
  * @param {(q: string, n: number) => {name: string, lat: number, lon: number}[]} ctx.stopsFor przystanki pasujące do q,
  *   najwyżej n (w aplikacji TT.searchGroups)
  * @param {?object} ctx.addr AddrIndex z decodeAddr albo null, gdy adresy jeszcze się nie wczytały (wtedy bez adresów)
@@ -150,7 +150,7 @@ export function suggest(q, { history, places, stopsFor, addr, nowMs, limit = SUG
   if (!words.length) return out;
 
   for (const p of places) {
-    if (wordsMatch(p.name, words)) add({ k: 'place', id: p.id, label: p.name, sub: SUB.place, lat: p.lat, lon: p.lon, hist: false });
+    if (wordsMatch(p.name, words)) add({ k: 'place', id: p.id, label: p.name, sub: SUB.place, lat: p.lat, lon: p.lon, color: p.color, hist: false });
   }
   for (const g of stopsFor(q, limit)) {
     add({ k: 'stop', id: g.name, label: g.name, sub: SUB.stop, lat: g.lat, lon: g.lon, hist: false });

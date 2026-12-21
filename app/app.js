@@ -1,13 +1,14 @@
 // Odjazdy Poznań – interfejs. Dane: ZTM Poznań (GTFS + GTFS-RT). Aplikacja nieoficjalna.
 import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
   pruneTransfers, routeCmp, RT_MAX_ABS_DELAY, walkEstimate, addWalkRow } from './engine.js';
-import { esc, uid, fmtDist, postOf, isTram, badge, plural, mapParams } from './util.js';
+import { esc, uid, fmtDist, postOf, isTram, badge, plural, mapParams, mapPointHash, PIN_COLORS } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
 import { rowKey, rowHtml, walkRowHtml } from './rows.js';
 import { recordUse, forget } from './search.js';
 import { decodeAddr } from './addr.js';
 import { mountSearch } from './search-ui.js';
-import { addPlace, updatePlace, removePlace, nextColor, swatchesHtml } from './pins.js';
+import { addPlace, updatePlace, removePlace, removePlaceMsg, nextColor, swatchesHtml } from './pins.js';
+import { viewMap, osmLayer, destroyMap, bindSwatches } from './map-view.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -368,7 +369,7 @@ function dataBanner() {
 const ROUTES = [
   [/^#?\/?$/, () => viewHome(), 'home'],
   [/^#\/s\/([\w-]+)$/, (m) => viewSection(m[1]), 'home'],
-  [/^#\/map(?:\/([^?]*))?(?:\?(.*))?$/, (m) => viewMapPlaceholder(mapParams(m[1], m[2])), 'map'],
+  [/^#\/map(?:\/([^?]*))?(?:\?(.*))?$/, (m) => needsData() || viewMap(mapCtx, mapParams(m[1], m[2])), 'map'],
   [/^#\/nearby$/, () => viewNearby(), 'nearby'],
   [/^#\/stops$/, () => viewStops(), 'stops'],
   [/^#\/stop\/(.+)$/, (m) => { let n; try { n = decodeURIComponent(m[1]); } catch { n = m[1]; } return viewStop(n); }, 'stops'],
@@ -428,14 +429,14 @@ function sectionSub(sec) {
   if (!sec.to) return `odjazdy: ${a}`;
   return `${a} → ${esc(epLabel(sec.to))}${sec.to.type !== 'stop' ? ` (${fmtDist(sec.rTo)})` : ''}`;
 }
-function resultsHtml(res, now, { limit = Infinity, compact = false } = {}) {
-  if (res.consent) {
-    return `<div class="empty"><p><b>Ta sekcja używa Twojej lokalizacji</b>, żeby znaleźć przystanki w pobliżu i policzyć czas dojścia.
+const SECTION_CONSENT = { who: 'Ta sekcja', hint: 'Wolisz bez lokalizacji? Edytuj sekcję i wybierz zapisane miejsce albo przystanek.' };
+const consentHtml = ({ who, hint }) => `<div class="empty"><p><b>${who} używa Twojej lokalizacji</b>, żeby znaleźć przystanki w pobliżu i policzyć czas dojścia.
       Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje.</p>
       <div class="btns"><button class="btn primary" data-act="gps-allow">Użyj lokalizacji</button>
       <a class="btn" href="prywatnosc.html">Prywatność</a></div>
-      <p class="hint" style="margin-top:10px">Wolisz bez lokalizacji? Edytuj sekcję i wybierz zapisane miejsce albo przystanek.</p></div>`;
-  }
+      <p class="hint" style="margin-top:10px">${hint}</p></div>`;
+function resultsHtml(res, now, { limit = Infinity, compact = false, consent = SECTION_CONSENT } = {}) {
+  if (res.consent) return consentHtml(consent);
   if (res.pending) return `<div class="empty"><p>${esc(res.pending)}</p></div>`;
   if (res.error) return `<div class="empty"><p>${esc(res.error)}</p></div>`;
   let rows = res.rows;
@@ -555,10 +556,12 @@ function viewSection(id) {
   return { html, title: esc(sec.name), back: '#/', gps: sec.from.type === 'gps' };
 }
 
-// ---------- Mapa: na razie pusty kontener; trasa podaje już params = { placeId?, pt? } (mapParams) dla widoku mapy ----------
-function viewMapPlaceholder() {
-  return { html: '<div class="mapfull"></div>', title: 'Mapa', full: true };
-}
+// ---------- Mapa (map-view.js): narzędzia aplikacji, z których korzysta widok ----------
+const mapCtx = {
+  getS: () => S, setS: (next) => { S = next; save(); }, TT: () => TT, GPS, startGps, POZNAN,
+  runQuery, resultsHtml, live, onRefresh, refreshLive, epOptions, parseEp, epOf: (s) => epOf(s), pickTarget,
+  placeSheet, openSheet, closeSheet, loadLeaflet, ensureAddr, getAddr: () => ADDR, mountSearch, searchOpts, toast, uid,
+};
 
 // ---------- W pobliżu ----------
 function nearbyQuery() {
@@ -611,9 +614,9 @@ function searchOpts(onPick) {
 const epOf = (s) => (s.k === 'stop' ? { type: 'stop', name: s.id } : s.k === 'place' ? { type: 'place', id: s.id }
   : { type: 'point', lat: s.lat, lon: s.lon, label: s.label });
 function pickFromSearch(s) {
-  if (s.k === 'stop') location.hash = `#/stop/${encodeURIComponent(s.id)}`;
-  else if (s.k === 'place') placeSheet(s.id);
-  else placeSheet(null, { name: s.label, lat: s.lat, lon: s.lon });
+  if (s.k === 'place') { location.hash = `#/map/${encodeURIComponent(s.id)}`; return false; } // użycie zapisze okienko pinezki na mapie
+  location.hash = s.k === 'stop' ? `#/stop/${encodeURIComponent(s.id)}` : mapPointHash(s);
+  return true;
 }
 function viewStops() {
   const nd = needsData(); if (nd) return nd;
@@ -784,6 +787,7 @@ function loadLeaflet() {
   return leafletP;
 }
 
+const pinHex = (color) => PIN_COLORS.find(([k]) => k === color)[1];
 function placeSheet(id, preset = {}) {
   const p = id ? placeById(id) : null;
   const st = { name: p?.name || preset.name || '', lat: p?.lat ?? preset.lat ?? null, lon: p?.lon ?? preset.lon ?? null, color: p?.color || nextColor(S.places) };
@@ -813,8 +817,8 @@ function placeSheet(id, preset = {}) {
       if (!map) return;
       const ll = [st.lat, st.lon];
       if (!marker) {
-        marker = window.L.circleMarker(ll, { radius: 9, color: '#141414', weight: 3, fillColor: '#ffb627', fillOpacity: 1 }).addTo(map);
-        circle = window.L.circle(ll, { radius: r, color: '#ffb627', weight: 1.5, fillOpacity: 0.08 }).addTo(map);
+        marker = window.L.circleMarker(ll, { radius: 9, color: '#141414', weight: 3, fillColor: pinHex(st.color), fillOpacity: 1 }).addTo(map);
+        circle = window.L.circle(ll, { radius: r, color: pinHex(st.color), weight: 1.5, fillOpacity: 0.08 }).addTo(map);
       } else { marker.setLatLng(ll); circle.setLatLng(ll); }
       stopLayer.clearLayers();
       if (TT) for (const s of TT.nearStops(st.lat, st.lon, r * 1.8)) {
@@ -827,9 +831,7 @@ function placeSheet(id, preset = {}) {
     loadLeaflet().then((L) => {
       if (!root.isConnected) return;
       map = L.map($('#pl-map', root), { zoomControl: true, attributionControl: true }).setView(st.lat != null ? [st.lat, st.lon] : POZNAN, st.lat != null ? 16 : 13);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-      }).addTo(map);
+      osmLayer(L).addTo(map);
       stopLayer = L.layerGroup().addTo(map);
       map.on('click', (e) => {
         st.lat = e.latlng.lat; st.lon = e.latlng.lng; update();
@@ -839,11 +841,10 @@ function placeSheet(id, preset = {}) {
       update();
     }).catch((e) => { $('#pl-map', root).innerHTML = `<div class="empty"><p>${esc(e.message)}. Użyj lokalizacji albo wyszukiwania.</p></div>`; });
     update();
-    $('.swatches', root).addEventListener('click', (e) => {
-      const sw = e.target.closest('[data-color]');
-      if (!sw) return;
-      st.color = sw.dataset.color;
-      for (const b of root.querySelectorAll('.swatches [data-color]')) b.setAttribute('aria-checked', String(b === sw));
+    bindSwatches(root, (color) => {
+      st.color = color;
+      marker?.setStyle({ fillColor: pinHex(color) });
+      circle?.setStyle({ color: pinHex(color) });
     });
     $('#pl-gps', root).addEventListener('click', async (ev) => {
       ev.currentTarget.disabled = true;
@@ -865,11 +866,8 @@ function placeSheet(id, preset = {}) {
       }, root, { title: 'Szukaj' });
     });
     $('#pl-del', root)?.addEventListener('click', () => {
-      const next = removePlace(S, id);
-      const used = S.sections.filter((s) => !next.sections.includes(s)); // sekcje, które znikną razem z miejscem
-      const msg = used.length ? `Usunąć „${p.name}”? Używają go sekcje: ${used.map((s) => s.name).join(', ')} – zostaną też usunięte.` : `Usunąć „${p.name}”?`;
-      if (!confirm(msg)) return;
-      S = next; save(); closeSheet(); render();
+      if (!confirm(removePlaceMsg(S, id))) return;
+      S = removePlace(S, id); save(); closeSheet(); render();
     });
     $('#pl-save', root).addEventListener('click', () => {
       const name = $('#pl-name', root).value.trim();
@@ -880,7 +878,7 @@ function placeSheet(id, preset = {}) {
         : addPlace(S, { id: uid(), ...fields }, { withSection: !!$('#pl-mksec', root)?.checked, sectionId: uid() });
       save(); closeSheet(); render(); toast('Zapisano');
     });
-    return () => { if (map) map.remove(); };
+    return () => { if (map) destroyMap(map); };
   });
 }
 
@@ -1001,7 +999,8 @@ document.addEventListener('click', async (e) => {
     refreshLive();
     return;
   }
-  if (act === 'gps-allow') { S.settings.gpsOk = true; save(); render(); return; }
+  // wystarczy odświeżyć fragmenty: zapytanie od lokalizacji samo włącza GPS, a mapa pod okienkiem zostaje na miejscu
+  if (act === 'gps-allow') { S = { ...S, settings: { ...S.settings, gpsOk: true } }; save(); refreshLive(); return; }
   if (act === 'go') { const to = el.dataset.to || '#/'; if (to.startsWith('#')) location.hash = to; else location.href = to; return; }
   if (act === 'place-new') return placeSheet(null);
   if (act === 'place-edit') return placeSheet(el.dataset.id);

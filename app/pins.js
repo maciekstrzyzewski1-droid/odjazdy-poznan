@@ -126,3 +126,16 @@ export function removePlace(S, id) {
     history: (S.history || []).filter((h) => !(h.k === 'place' && h.id === id)),
   };
 }
+
+/**
+ * Pytanie przed usunięciem miejsca; wymienia sekcje, które znikną razem z nim.
+ * @param {object} S stan
+ * @param {string} id id istniejącego miejsca
+ * @returns {string}
+ */
+export function removePlaceMsg(S, id) {
+  const { name } = S.places.find((p) => p.id === id);
+  const kept = removePlace(S, id).sections;
+  const used = S.sections.filter((x) => !kept.includes(x));
+  return used.length ? `Usunąć „${name}”? Używają go sekcje: ${used.map((x) => x.name).join(', ')} – zostaną też usunięte.` : `Usunąć „${name}”?`;
+}

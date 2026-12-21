@@ -38,11 +38,13 @@ test('bez adresów i z usuniętą pinezką: reszta działa', () => {
   assert.equal(suggest('aponiera', { ...none, history: [], stopsFor })[0].label, 'Rondo Kaponiera');
 });
 test('pinezka z historii bierze aktualną nazwę i położenie; duplikaty ukryte; puste q = top historii', () => {
-  const places = [{ id: 'p1', name: 'Dom babci', lat: 1, lon: 2 }];
+  const places = [{ id: 'p1', name: 'Dom babci', lat: 1, lon: 2, color: 'teal' }];
   const h = recordUse([], { k: 'place', id: 'p1', label: 'Stara nazwa', lat: 9, lon: 9 }, now);
   const s = suggest('dom', { ...none, places, history: h });
   assert.equal(s.length, 1);
-  assert.deepEqual(s[0], { k: 'place', id: 'p1', label: 'Dom babci', sub: 'pinezka', lat: 1, lon: 2, hist: true });
+  assert.deepEqual(s[0], { k: 'place', id: 'p1', label: 'Dom babci', sub: 'pinezka', lat: 1, lon: 2, color: 'teal', hist: true });
+  // kolor pinezki idzie z podpowiedzią także poza historią (kropka na liście)
+  assert.deepEqual(suggest('dom', { ...none, places, history: [] })[0], { k: 'place', id: 'p1', label: 'Dom babci', sub: 'pinezka', lat: 1, lon: 2, color: 'teal', hist: false });
   assert.equal(suggest('stara', { ...none, places, history: h }).length, 0);
   assert.equal(suggest('', { ...none, places, history: h })[0].label, 'Dom babci');
   assert.equal(topHistory(h, now, 5).length, 1);

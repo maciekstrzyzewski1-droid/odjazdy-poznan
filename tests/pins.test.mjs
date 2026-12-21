@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { normalizeState } from '../app/state.js';
 import { PIN_COLORS, PIN_COLOR_NAMES, inkFor, isPinColor } from '../app/util.js';
-import { addPlace, updatePlace, removePlace, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from '../app/pins.js';
+import { addPlace, updatePlace, removePlace, removePlaceMsg, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from '../app/pins.js';
 
 const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
 const sec = (id, from, to) => ({ id, name: id, from, to, rFrom: 400, rTo: 400, tram: true, bus: true, hidden: [], sort: 'dep' });
@@ -40,6 +40,12 @@ test('removePlace: stan bez historii → pusta historia, reszta jak zwykle', () 
   assert.deepEqual(R.history, []);
   assert.deepEqual(R.places.map((p) => p.id), ['p2']);
   assert.deepEqual(R.sections.map((x) => x.id), ['s3']);
+});
+
+test('removePlaceMsg: pytanie wymienia dokładnie te sekcje, które znikną', () => {
+  const S = deepFreeze(base());
+  assert.equal(removePlaceMsg(S, 'p1'), 'Usunąć „Praca”? Używają go sekcje: s1, s2, s4 – zostaną też usunięte.');
+  assert.equal(removePlaceMsg({ ...S, sections: [] }, 'p1'), 'Usunąć „Praca”?');
 });
 
 test('isPinned / pinToHome / unpinFromHome', () => {

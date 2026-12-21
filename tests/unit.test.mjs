@@ -7,7 +7,7 @@ import { readZip } from '../scripts/lib/zip.mjs';
 import {
   serviceBase, warsawYmd, fmtHM, ymdAdd, warsawOffsetMin, normalize, decodeTripUpdates, applyRt, dedupeTrips, markWorse, distM,
 } from '../app/engine.js';
-import { plural, mapParams } from '../app/util.js';
+import { plural, mapParams, mapPointHash } from '../app/util.js';
 
 test('CSV: cudzysłowy, przecinki, "" i BOM, CRLF', () => {
   const { header, rows } = parseCsv('﻿a,b,c\r\n1,"x, y","he said ""hi"""\r\n2,,"multi\nline"\n');
@@ -173,4 +173,12 @@ test('mapParams: pinezka, punkt z etykietą, złe parametry', () => {
   assert.deepEqual(mapParams(undefined, 'pt=-33.5,151&l=%20%20'), { pt: { lat: -33.5, lon: 151, label: '-33.50000, 151.00000' } });
   assert.equal(mapParams(undefined, `pt=52.4,16.9&l=${'x'.repeat(80)}`).pt.label.length, 60);
   for (const q of ['pt=91,16', 'pt=52,181', 'pt=52', 'pt=a,b', 'pt=52.4,16.9,1', 'pt=,', 'l=X']) assert.deepEqual(mapParams(undefined, q), {}, q);
+});
+
+test('mapPointHash: link do punktu na mapie wraca przez mapParams bez strat', () => {
+  assert.equal(mapPointHash({ lat: 52.40112, lon: 16.928269999999998, label: 'Półwiejska 42' }), '#/map?pt=52.401120,16.928270&l=P%C3%B3%C5%82wiejska%2042');
+  for (const label of ['Półwiejska 42', 'A & B = 100% + <b>?#/', '12/14']) {
+    const [, query] = mapPointHash({ lat: -33.5, lon: 0.0000001, label }).split(/\?(.*)/s);
+    assert.deepEqual(mapParams(undefined, query), { pt: { lat: -33.5, lon: 0, label } });
+  }
 });

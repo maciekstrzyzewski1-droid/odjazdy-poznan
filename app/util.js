@@ -51,6 +51,12 @@ export function mapParams(path, query) {
   const label = (params.get('l') || '').trim().slice(0, MAX_POINT_LABEL) || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
   return { pt: { lat, lon, label } };
 }
+/**
+ * Adres widoku mapy z punktem (odwrotność mapParams).
+ * @param {{lat: number, lon: number, label: string}} point
+ * @returns {string} np. '#/map?pt=52.401120,16.928270&l=P%C3%B3%C5%82wiejska%2042'
+ */
+export const mapPointHash = ({ lat, lon, label }) => `#/map?pt=${lat.toFixed(6)},${lon.toFixed(6)}&l=${encodeURIComponent(label)}`;
 
 // Kolory pinezek: [klucz, kolor]; klucz zapisuje się w miejscu (`color`), kolor trafia do CSS i na mapę.
 // Klasy `.c-<klucz>` w style.css powtarzają te kolory (i inkFor) – pilnuje tego test w tests/pins.test.mjs.

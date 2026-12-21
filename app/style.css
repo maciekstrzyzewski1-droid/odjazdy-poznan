@@ -25,6 +25,7 @@
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  --float: 0 2px 12px rgba(0,0,0,.3); /* cień elementów leżących na mapie */
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
@@ -69,7 +70,7 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px 24px; }
 /* widok na całą wysokość (mapa): między nagłówkiem a dolnym paskiem, strona się nie przewija */
 body:has(> main.full) { height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(var(--tabs-h) + var(--safe-b)); }
 main.full { flex: 1; min-height: 0; width: 100%; max-width: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.mapfull { flex: 1; min-height: 0; background: var(--panel-2); }
+.mapfull { flex: 1; min-height: 0; position: relative; isolation: isolate; background: var(--panel-2); }
 /* bez :has() (Chrome < 105, Firefox < 121) body nie jest kolumną flex i mapa miałaby 0 px – wysokość liczymy z nagłówka i paska.
    Ujemny margines zdejmuje z body zapas ponad wysokość paska (68 px − --tabs-h), żeby strona się nie przewijała. */
 @supports not selector(:has(*)) {
@@ -212,7 +213,7 @@ input[type="search"] { scroll-margin: 72px 0 calc(84px + var(--safe-b)); } /* pr
 .sg-rows .sg-pick:active { background: var(--panel-2); }
 .sg-rows .name, .sg-rows .sub { display: block; overflow: hidden; text-overflow: ellipsis; }
 .sg-ic { width: 22px; flex: none; text-align: center; font-size: 17px; line-height: 1; }
-.sg-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--led); box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 18%, transparent); vertical-align: middle; }
+.sg-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--pin); box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 18%, transparent); vertical-align: middle; }
 .sg-status { font-style: italic; }
 .pt-res { margin: 10px 0 0; }
 
@@ -239,6 +240,39 @@ h3.sec { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; colo
 .empty { text-align: center; padding: 28px 16px; color: var(--muted); }
 .empty h2 { color: var(--text); font-size: 20px; margin: 0 0 8px; }
 .empty p { margin: 0 0 16px; line-height: 1.5; }
+
+/* ---------- mapa (map-view.js): pinezki to kółka, przyciski to kwadraty – nie mylą się na mapie ---------- */
+.map-canvas { position: absolute; inset: 0; z-index: 0; } /* z-index: warstwy Leafleta (do 1000) zostają pod polem i przyciskami */
+.map-canvas.adding { cursor: crosshair; }
+.map-search { position: absolute; z-index: 3; top: 12px; left: 12px; right: 12px; max-width: 440px; }
+.map-search input { min-height: 48px; background: var(--panel); box-shadow: var(--float); }
+.map-search .sg { margin: 6px 0 0; max-height: min(56dvh, 440px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--float); }
+.map-search:not(.open) .sg { display: none; }
+.map-search .sg-h { margin: 12px 12px 8px; }
+.map-search .sg-chips { padding: 0 10px 12px; }
+.map-search .list { margin: 0; border: 0; }
+.map-hint { position: absolute; z-index: 2; top: 72px; left: 12px; right: 12px; max-width: 440px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 14px; background: var(--text); color: var(--bg); border-radius: 10px; font-size: 14px; font-weight: 600; box-shadow: var(--float); }
+.map-hint button { min-height: 44px; padding: 0 12px; border: 0; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.map-btns { position: absolute; z-index: 1; right: 12px; bottom: 32px; display: grid; gap: 10px; } /* 32 px: nad podpisem OpenStreetMap */
+.map-btn { width: 52px; height: 52px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--float); font-size: 24px; line-height: 1; cursor: pointer; }
+.map-btn.add { background: var(--tram-bg); color: var(--tram-fg); border-color: transparent; font-size: 30px; font-weight: 600; }
+.map-btn.add[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+.map-btn:disabled { opacity: .5; cursor: default; }
+/* dłuższe selektory, bo leaflet.css wczytuje się po style.css i przy równej wadze by wygrał */
+.mapfull .map-canvas .leaflet-bar { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--float); }
+.mapfull .map-canvas .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; background: var(--panel); color: var(--text); border-color: var(--line); }
+.mapfull .map-canvas .leaflet-bar a.leaflet-disabled { color: var(--faint); }
+.map-canvas .pin { display: grid; place-items: center; border-radius: 50%; background: var(--pin); color: var(--ink); border: 2px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.45); font: 800 15px/1 var(--mono); }
+.map-canvas .pin::before { content: ""; position: absolute; inset: -9px; border-radius: 50%; } /* pole dotyku 44 px: 30 px z obwódką 2 px */
+.map-canvas .pin.temp { --pin: #141414; --ink: #ffffff; }
+.map-canvas .pin:focus-visible { outline: 3px solid #141414; outline-offset: 2px; }
+.gps-dot { fill: #1a73e8; fill-opacity: 1; stroke: #fff; stroke-width: 3; }
+.gps-area { fill: #1a73e8; fill-opacity: .12; stroke: #1a73e8; stroke-width: 1; stroke-opacity: .5; }
+/* okienko z trasami: nagłówek z zamknięciem, przyciski zawsze pod ręką mimo długiej listy */
+.sheet-h { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 4px 0 14px; }
+.sheet-h h2 { margin: 6px 0 0; min-width: 0; overflow-wrap: anywhere; }
+.sheet-h .icon-btn { width: 44px; height: 44px; flex: none; }
+.sheet-f { position: sticky; bottom: calc(-20px - var(--safe-b)); margin: 0 -16px calc(-20px - var(--safe-b)); padding: 10px 16px calc(12px + var(--safe-b)); background: var(--bg); border-top: 1px solid var(--line); }
 
 /* ---------- dolna nawigacja ---------- */
 nav.tabs {

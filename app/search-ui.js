@@ -8,8 +8,10 @@ const HIST_ICON = '🕘';
 const ADDR_STATUS = { loading: 'Wczytuję adresy…', none: 'Adresy chwilowo niedostępne', error: 'Adresy chwilowo niedostępne' };
 
 const kindIcon = (s) => (s.k === 'place'
-  ? '<span class="sg-dot" aria-hidden="true"></span>'
+  ? `<span class="sg-dot c-${esc(s.color)}" aria-hidden="true"></span>`
   : `<span aria-hidden="true">${KIND_ICON[s.k]}</span>`);
+// w wierszach historia ma zegar, ale pinezka zawsze swoją kropkę w kolorze (✕ obok i tak mówi, że to historia)
+const rowIcon = (s) => (s.hist && s.k !== 'place' ? `<span aria-hidden="true">${HIST_ICON}</span>` : kindIcon(s));
 const forgetBtn = (i) => `<button type="button" class="sg-x" data-x="${i}" aria-label="Usuń z historii">✕</button>`;
 
 // puste pole: do 5 pozycji z historii jako żetony
@@ -22,7 +24,7 @@ function chipsHtml(items) {
 // wpisany tekst: wiersze podpowiedzi + na końcu stan adresów, gdy jeszcze ich nie ma
 function rowsHtml(items, status) {
   const rows = items.map((s, i) => `<li class="sg-row"><button type="button" class="sg-pick" data-i="${i}">
-    <span class="sg-ic">${s.hist ? `<span aria-hidden="true">${HIST_ICON}</span>` : kindIcon(s)}</span>
+    <span class="sg-ic">${rowIcon(s)}</span>
     <span class="grow"><span class="name">${esc(s.label)}</span><span class="sub">${esc(s.sub)}</span></span></button>${s.hist ? forgetBtn(i) : ''}</li>`);
   if (status) rows.push(`<li class="hint sg-status">${esc(status)}</li>`);
   if (!rows.length) rows.push('<li class="hint">Nic nie znaleziono</li>');
