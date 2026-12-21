@@ -7,7 +7,7 @@ import { normalize } from '../app/engine.js';
 import { packAddr, validateAddr, countSkipped } from '../scripts/lib/addr-pack.mjs';
 import { decodeAddr, searchAddr, nearestAddr } from '../app/addr.js';
 import { prgUrl, parsePrgPage } from '../scripts/lib/prg.mjs';
-import { run, checkAddr } from '../scripts/build-addr.mjs';
+import { run, checkAddr, fetchAllPoints } from '../scripts/build-addr.mjs';
 const P = (street, hn, lat, lon) => ({ street, hn, lat, lon });
 const PTS = [P('Półwiejska', '2', 52.4031, 16.9301), P('Półwiejska', '2a', 52.4030, 16.9302), P('Półwiejska', '42', 52.4002, 16.9268),
   P('Półwiejska', '44', 52.4000, 16.9266), P('Polna', '5', 52.4180, 16.8930), P('3 Maja', '12', 52.4080, 16.9230),
@@ -283,4 +283,30 @@ test('build-addr: kopia w pamięci, która nie przechodzi kontroli, nie jest pub
   assert.equal(res.published, null);
   assert.ok(box.lines.some((l) => l.includes('odrzucona')));
   assert.equal(box.meta().files.addr, undefined);
+});
+
+// ---------- build-addr: łączny limit czasu pobierania (sieć i zegar podstawione) ----------
+const MINUTE = 60_000;
+const QUIET = { log: () => {}, warn: () => {} };
+
+test('fetchAllPoints: po 15 minutach nie zaczyna kolejnej strony', async () => {
+  let time = 0, calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    time += 6 * MINUTE;
+    return new Response(PRG_PAGE); // 63 087 punktów = 13 stron
+  };
+  await assert.rejects(fetchAllPoints({ fetchImpl, now: () => time, log: QUIET }), /strona od 15000: przekroczony łączny limit czasu/);
+  assert.equal(calls, 3);
+});
+test('fetchAllPoints: limit zapytania o stronę nie wychodzi poza łączny limit', async () => {
+  let reads = 0, calls = 0;
+  const now = () => (reads++ === 0 ? 0 : 15 * MINUTE - 20); // start, potem 20 ms do końca limitu
+  const fetchImpl = (url, { signal }) => new Promise((resolve, reject) => {
+    calls++;
+    const hung = setTimeout(() => reject(new Error('zapytanie nie zostało przerwane')), 2000);
+    signal.addEventListener('abort', () => { clearTimeout(hung); reject(signal.reason); });
+  });
+  await assert.rejects(fetchAllPoints({ fetchImpl, now, log: QUIET }), /strona od 0: .*timeout/);
+  assert.equal(calls, 1);
 });

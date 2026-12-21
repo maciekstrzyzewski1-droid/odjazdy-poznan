@@ -9,6 +9,8 @@
 // i meta.json bez adresów – rozkład publikuje się dalej. PRG_URL_OVERRIDE=<adres> podmienia adres usługi (próba odporności).
 // W GitHub Actions dopisuje do $GITHUB_OUTPUT fresh=true (nowa kopia pobrana, sprawdzona i zapisana – do zapisania
 // w pamięci Actions) albo fresh=false.
+// Strona jest ponawiana po 5 s / 15 s / 45 s; całe pobieranie ma limit 15 minut, żeby skrypt zdążył sięgnąć po kopię,
+// zanim CI ubije krok (timeout-minutes: 20).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,18 +19,18 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { prgUrl, parsePrgPage } from './lib/prg.mjs';
 import { packAddr, validateAddr, countSkipped } from './lib/addr-pack.mjs';
+import { withRetry } from './lib/retry.mjs';
 import { decodeAddr, searchAddr } from '../app/addr.js';
 
 const PAGE_SIZE = 5000;
 const TIMEOUT_MS = 120_000;
+const TOTAL_LIMIT_MS = 15 * 60_000;
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 const DAY_MS = 86_400_000;
 const NO_ADDR_WARNING = '::warning::Adresy niedostępne – publikacja bez adresów';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mb = (bytes) => (bytes / 1048576).toFixed(2);
 const secondsSince = (t0) => ((Date.now() - t0) / 1000).toFixed(0);
-const reasonOf = (e) => (e.cause ? `${e.message} (${e.cause.code || e.cause.message})` : e.message);
 
 function parseArgs(args) {
   const opt = { out: 'app/data', cache: '.cache/addr', maxAgeDays: 7 };
@@ -43,37 +45,37 @@ function parseArgs(args) {
 }
 
 // ---------- pobieranie ----------
-// jedna strona: limit czasu na całe zapytanie, ponowienia po 5 s / 15 s / 45 s (też po odpowiedzi z wyjątkiem WFS)
-async function fetchPage(startIndex) {
+// jedna strona: limit czasu na całe zapytanie (nie dłuższy niż czas do deadline), ponowienia – też po wyjątku WFS
+function fetchPage(startIndex, { fetchImpl, deadline, now, sleep, log }) {
   const url = prgUrl(startIndex, PAGE_SIZE);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return parsePrgPage(await res.text());
-    } catch (e) {
-      if (attempt >= RETRY_DELAYS_MS.length) throw new Error(`strona od ${startIndex}: ${reasonOf(e)}`);
-      const wait = RETRY_DELAYS_MS[attempt];
-      console.warn(`  strona od ${startIndex}: ${reasonOf(e)} – ponawiam za ${wait / 1000} s`);
-      await sleep(wait);
-    }
-  }
+  return withRetry(async () => {
+    const signal = AbortSignal.timeout(Math.max(0, Math.min(TIMEOUT_MS, deadline - now())));
+    const res = await fetchImpl(url, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return parsePrgPage(await res.text());
+  }, { delays: RETRY_DELAYS_MS, label: `strona od ${startIndex}`, deadline, now, sleep, log });
 }
 
-// wszystkie strony po kolei; liczba różnych punktów musi się zgadzać z numberMatched
-async function fetchAllPoints() {
+/**
+ * Wszystkie strony po kolei; liczba różnych punktów musi się zgadzać z numberMatched.
+ * @param {{fetchImpl?: typeof fetch, now?: () => number, sleep?: Function, log?: {log: Function, warn: Function}}} [deps]
+ * @returns {Promise<object[]>} punkty
+ * @throws {Error} strona nie do pobrania, przekroczony łączny limit 15 minut albo niezgodna liczba punktów
+ */
+export async function fetchAllPoints({ fetchImpl = fetch, now = Date.now, sleep, log = console } = {}) {
+  const deps = { fetchImpl, now, sleep, log, deadline: now() + TOTAL_LIMIT_MS };
   const byUuid = new Map();
   let matched = null, pageCount = 1; // liczbę stron znamy dopiero z pierwszej strony
   for (let i = 0; i < pageCount; i++) {
     const t0 = Date.now();
-    const page = await fetchPage(i * PAGE_SIZE);
+    const page = await fetchPage(i * PAGE_SIZE, deps);
     if (i === 0) {
       if (page.matched == null) throw new Error('serwer nie podał liczby punktów (numberMatched)');
       matched = page.matched;
       pageCount = Math.ceil(matched / PAGE_SIZE);
     }
     for (const p of page.points) byUuid.set(p.uuid, p);
-    console.log(`  strona ${i + 1}/${pageCount}: ${page.points.length} punktów (${secondsSince(t0)} s)`);
+    log.log(`  strona ${i + 1}/${pageCount}: ${page.points.length} punktów (${secondsSince(t0)} s)`);
   }
   if (byUuid.size !== matched) throw new Error(`pobrano ${byUuid.size} różnych punktów, a serwer podaje ${matched}`);
   return [...byUuid.values()];

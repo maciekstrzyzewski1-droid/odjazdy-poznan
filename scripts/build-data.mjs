@@ -6,6 +6,9 @@
 //   node scripts/build-data.mjs --zip a.zip     # z lokalnego pliku (można podać kilka, nowszy później)
 //   node scripts/build-data.mjs --today 20261117 --days 14 --out app/data
 //
+// Każde pobranie jest ponawiane po 5 s / 15 s / 45 s (limit 60 s na próbę); HTTP 4xx poza 408 i 429 – bez ponowień.
+// ZTM_URL_OVERRIDE=<adres> podmienia serwer ZTM (próba odporności).
+//
 // Dlaczego łączymy kilka plików: ZTM publikuje nowy plik co 2–4 dni, a najnowszy często
 // zaczyna obowiązywać dopiero jutro lub pojutrze. Dla każdego dnia bierzemy najnowszy plik,
 // który ten dzień obejmuje.
@@ -15,10 +18,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { readZip } from './lib/zip.mjs';
 import { parseCsv, indexer, timeToSecs } from './lib/csv.mjs';
+import { withRetry, httpError, shouldRetryHttp } from './lib/retry.mjs';
 
-const LIST_URL = 'https://www.ztm.poznan.pl/otwarte-dane/gtfsfiles/';
-const FILE_URL = 'https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile/';
+const ZTM_URL = process.env.ZTM_URL_OVERRIDE || 'https://www.ztm.poznan.pl';
+const LIST_URL = `${ZTM_URL}/otwarte-dane/gtfsfiles/`;
+const FILE_URL = `${ZTM_URL}/pl/dla-deweloperow/getGTFSFile/`;
 const UA = 'odjazdy-poznan-builder/1.0 (+open data client)';
+const TIMEOUT_MS = 60_000;
+const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 
 // ---------- argumenty ----------
 const args = process.argv.slice(2);
@@ -42,14 +49,27 @@ const addDays = (s, n) => utcToYmd(ymdToUTC(s) + n * 86400000);
 const weekday = (s) => (new Date(ymdToUTC(s)).getUTCDay() + 6) % 7; // 0 = poniedziałek
 
 // ---------- pobieranie ----------
-async function fetchBuf(url) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/octet-stream,*/*' } });
-  if (!res.ok) throw new Error(`HTTP ${res.status} dla ${url}`);
-  return { buf: Buffer.from(await res.arrayBuffer()), headers: res.headers };
+// check(buf) rzuca, gdy treść jest zła – działa wewnątrz ponawianej próby
+function fetchBuf(url, label, check = () => {}) {
+  return withRetry(async () => {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/octet-stream,*/*' },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) throw httpError(res.status, url);
+    const buf = Buffer.from(await res.arrayBuffer());
+    check(buf);
+    return { buf, headers: res.headers };
+  }, { delays: RETRY_DELAYS_MS, label, shouldRetry: shouldRetryHttp });
+}
+
+// strona błędu potrafi przyjść z kodem 200
+function assertZip(buf) {
+  if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) throw new Error('odpowiedź nie jest plikiem ZIP');
 }
 
 async function listRemoteFeeds() {
-  const { buf } = await fetchBuf(LIST_URL);
+  const { buf } = await fetchBuf(LIST_URL, 'lista plików');
   const html = buf.toString('utf8');
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
   const re = /(\d{8})_(\d{8})\.zip\s+[\d.,]+\s*[KMG]?B\s+(\d{2})\.(\d{2})\.(\d{4}),?\s+(\d{2}):(\d{2}):(\d{2})/g;
@@ -80,8 +100,7 @@ async function getFeedBuffer(name) {
   const p = path.join(opt.cache, name);
   if (fs.existsSync(p) && fs.statSync(p).size > 1000) return fs.readFileSync(p);
   console.log(`  pobieram ${name}…`);
-  const { buf } = await fetchBuf(`${FILE_URL}?file=${encodeURIComponent(name)}`);
-  if (buf.readUInt32LE(0) !== 0x04034b50) throw new Error(`${name}: odpowiedź nie jest plikiem ZIP`);
+  const { buf } = await fetchBuf(`${FILE_URL}?file=${encodeURIComponent(name)}`, name, assertZip);
   fs.writeFileSync(p, buf);
   return buf;
 }
@@ -256,7 +275,7 @@ async function main() {
       feeds = [];
     }
     if (!feeds.length) {
-      const { buf, headers } = await fetchBuf(FILE_URL);
+      const { buf, headers } = await fetchBuf(FILE_URL, 'najnowszy plik', assertZip);
       const cd = headers.get('content-disposition') || '';
       const m = /(\d{8})_(\d{8})\.zip/.exec(cd);
       feeds = [{ name: m ? m[0] : 'latest.zip', start: m ? m[1] : '00000000', end: m ? m[2] : '99999999', published: '99999999999999', buf }];
