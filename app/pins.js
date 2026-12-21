@@ -14,13 +14,18 @@ export function nextColor(places) {
   return PIN_COLORS[counts.indexOf(Math.min(...counts))][0];
 }
 
+const NEAR_PREFIX = 'przy: '; // początek nazwy podpowiedzianej z przystanku
+
 /**
  * Pierwszy znak nazwy (po przycięciu, wielka litera, cały punkt kodowy); pusta nazwa → '•'.
+ * Początkowe „przy: ” się nie liczy: „przy: Rondo Kaponiera” → 'R'.
  * @param {string} name
  * @returns {string}
  */
 export function pinLetter(name) {
-  const first = Array.from(String(name ?? '').trim())[0];
+  const full = String(name ?? '').trim();
+  const own = full.startsWith(NEAR_PREFIX) ? full.slice(NEAR_PREFIX.length).trim() : full;
+  const first = Array.from(own)[0];
   return first ? first.toLocaleUpperCase('pl') : '•';
 }
 
@@ -31,19 +36,34 @@ export function pinLetter(name) {
  */
 export function pinName({ nearestAddrLabel, nearestStopName, count }) {
   if (nearestAddrLabel) return nearestAddrLabel;
-  if (nearestStopName) return `przy: ${nearestStopName}`;
+  if (nearestStopName) return `${NEAR_PREFIX}${nearestStopName}`;
   return `Pinezka ${count + 1}`;
+}
+
+const ARROW_STEP = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+/**
+ * Kolor, na który strzałka przenosi zaznaczenie w rzędzie próbek (na końcach zawija).
+ * @param {string} color klucz bieżącego koloru
+ * @param {string} key KeyboardEvent.key
+ * @returns {?string} klucz koloru; null, gdy to nie strzałka
+ */
+export function colorByArrow(color, key) {
+  const step = ARROW_STEP[key];
+  if (!step) return null;
+  const i = PIN_COLORS.findIndex(([k]) => k === color);
+  return PIN_COLORS[(i + step + PIN_COLORS.length) % PIN_COLORS.length][0];
 }
 
 /**
  * Rząd próbek koloru (HTML): radiogroup z przyciskiem na każdy kolor (klasa .c-<klucz>, polska nazwa w aria-label).
- * Wybór obsługuje widok (kliknięcie [data-color] → aria-checked); Enter i spacja działają, bo to przyciski.
+ * Tab wchodzi tylko na zaznaczoną próbkę. Kliknięcie i strzałki obsługuje bindSwatches (map-view.js); Enter i spacja
+ * działają, bo to przyciski.
  * @param {string} selected klucz zaznaczonego koloru
  * @param {string} labelId id elementu z podpisem grupy
  * @returns {string}
  */
 export function swatchesHtml(selected, labelId) {
-  const buttons = PIN_COLORS.map(([k]) => `<button type="button" class="sw c-${k}" role="radio" aria-checked="${k === selected}" aria-label="${PIN_COLOR_NAMES[k]}" data-color="${k}"></button>`);
+  const buttons = PIN_COLORS.map(([k]) => `<button type="button" class="sw c-${k}" role="radio" aria-checked="${k === selected}" tabindex="${k === selected ? 0 : -1}" aria-label="${PIN_COLOR_NAMES[k]}" data-color="${k}"></button>`);
   return `<div class="swatches" role="radiogroup" aria-labelledby="${esc(labelId)}">${buttons.join('')}</div>`;
 }
 

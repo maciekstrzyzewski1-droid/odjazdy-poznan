@@ -244,9 +244,11 @@ h3.sec { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; colo
 /* ---------- mapa (map-view.js): pinezki to kółka, przyciski to kwadraty – nie mylą się na mapie ---------- */
 .map-canvas { position: absolute; inset: 0; z-index: 0; } /* z-index: warstwy Leafleta (do 1000) zostają pod polem i przyciskami */
 .map-canvas.adding { cursor: crosshair; }
+.map-canvas > .empty { padding-top: 88px; } /* komunikat błędu pod polem szukania, nie za nim */
 .map-search { position: absolute; z-index: 3; top: 12px; left: 12px; right: 12px; max-width: 440px; }
 .map-search input { min-height: 48px; background: var(--panel); box-shadow: var(--float); }
-.map-search .sg { margin: 6px 0 0; max-height: min(56dvh, 440px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--float); }
+/* max-height dwa razy: przeglądarki bez dvh (Chrome przed 108) biorą pierwszą deklarację */
+.map-search .sg { margin: 6px 0 0; max-height: min(56vh, 440px); max-height: min(56dvh, 440px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--float); }
 .map-search:not(.open) .sg { display: none; }
 .map-search .sg-h { margin: 12px 12px 8px; }
 .map-search .sg-chips { padding: 0 10px 12px; }

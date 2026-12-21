@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { normalizeState } from '../app/state.js';
 import { PIN_COLORS, PIN_COLOR_NAMES, inkFor, isPinColor } from '../app/util.js';
-import { addPlace, updatePlace, removePlace, removePlaceMsg, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from '../app/pins.js';
+import { addPlace, updatePlace, removePlace, removePlaceMsg, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml, colorByArrow } from '../app/pins.js';
 
 const deepFreeze = (o) => { if (o && typeof o === 'object') { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
 const sec = (id, from, to) => ({ id, name: id, from, to, rFrom: 400, rTo: 400, tram: true, bus: true, hidden: [], sort: 'dep' });
@@ -109,6 +109,12 @@ test('pinLetter / pinName / inkFor', () => {
   assert.equal(pinLetter('  '), '•');
   assert.equal(pinLetter('😀x'), '😀');
   assert.equal(pinLetter('łąka'), 'Ł');
+  // nazwa podpowiedziana z przystanku: litera przystanku, nie „P” od „przy: ”
+  assert.equal(pinLetter('przy: Rondo Kaponiera'), 'R');
+  assert.equal(pinLetter(pinName({ nearestStopName: 'Śródka', count: 0 })), 'Ś');
+  assert.equal(pinLetter('przy:'), 'P');
+  assert.equal(pinLetter('przy: '), 'P');
+  assert.equal(pinLetter('przystań'), 'P');
   assert.equal(pinName({ nearestAddrLabel: 'Półwiejska 42', nearestStopName: 'X', count: 2 }), 'Półwiejska 42');
   assert.equal(pinName({ nearestAddrLabel: null, nearestStopName: 'Rondo Kaponiera', count: 2 }), 'przy: Rondo Kaponiera');
   assert.equal(pinName({ count: 2 }), 'Pinezka 3');
@@ -136,15 +142,26 @@ test('PIN_COLOR_NAMES: polska nazwa dla każdego koloru, bez powtórzeń', () =>
   assert.equal(PIN_COLOR_NAMES.slate, 'grafitowy');
 });
 
+test('colorByArrow: strzałki w prawo i w dół dalej, w lewo i w górę wstecz, z zawijaniem', () => {
+  assert.equal(colorByArrow('amber', 'ArrowRight'), 'red');
+  assert.equal(colorByArrow('amber', 'ArrowDown'), 'red');
+  assert.equal(colorByArrow('red', 'ArrowLeft'), 'amber');
+  assert.equal(colorByArrow('red', 'ArrowUp'), 'amber');
+  assert.equal(colorByArrow('slate', 'ArrowRight'), 'amber');
+  assert.equal(colorByArrow('amber', 'ArrowLeft'), 'slate');
+  for (const key of ['Enter', ' ', 'Tab', 'a']) assert.equal(colorByArrow('amber', key), null, key);
+});
+
 test('swatchesHtml: radiogroup z 8 przyciskami, zaznaczony dokładnie jeden', () => {
   const html = swatchesHtml('teal', 'pl-color-l');
   assert.match(html, /^<div class="swatches" role="radiogroup" aria-labelledby="pl-color-l">/);
-  const btns = [...html.matchAll(/<button type="button" class="sw c-([a-z]+)" role="radio" aria-checked="(true|false)" aria-label="([^"]+)" data-color="([a-z]+)"><\/button>/g)];
+  const btns = [...html.matchAll(/<button type="button" class="sw c-([a-z]+)" role="radio" aria-checked="(true|false)" tabindex="(0|-1)" aria-label="([^"]+)" data-color="([a-z]+)"><\/button>/g)];
   assert.equal(btns.length, PIN_COLORS.length);
   assert.deepEqual(btns.map((m) => m[1]), PIN_COLORS.map(([k]) => k));
-  assert.deepEqual(btns.map((m) => m[4]), PIN_COLORS.map(([k]) => k));
-  assert.deepEqual(btns.map((m) => m[3]), PIN_COLORS.map(([k]) => PIN_COLOR_NAMES[k]));
+  assert.deepEqual(btns.map((m) => m[5]), PIN_COLORS.map(([k]) => k));
+  assert.deepEqual(btns.map((m) => m[4]), PIN_COLORS.map(([k]) => PIN_COLOR_NAMES[k]));
   assert.deepEqual(btns.filter((m) => m[2] === 'true').map((m) => m[1]), ['teal']);
+  assert.deepEqual(btns.filter((m) => m[3] === '0').map((m) => m[1]), ['teal']); // Tab wchodzi tylko na zaznaczoną
   assert.match(swatchesHtml('amber', '"><x'), /aria-labelledby="&quot;&gt;&lt;x"/);
   assert.equal([...swatchesHtml('nieznany', 'l').matchAll(/aria-checked="true"/g)].length, 0);
 });

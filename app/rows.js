@@ -1,9 +1,34 @@
-// Odjazdy Poznań – szablony wierszy wyników (odjazd, połączenie, przesiadka, rozwinięcie kursu).
+// Odjazdy Poznań – szablony wierszy wyników (odjazd, połączenie, przesiadka, rozwinięcie kursu) i karta zgody na lokalizację.
 // Bez stanu globalnego: rozkład (tt), dane na żywo (rt = RT.data albo null) i rozwinięcie (open) przychodzą w parametrach.
 import { fmtHM } from './engine.js';
-import { esc, fmtDist, postOf, badge } from './util.js';
+import { esc, fmtDist, postOf, badge, plural } from './util.js';
 
 export const rowKey = (r) => (r.walkOnly ? 'walk' : `${r.k}|${r.D}|${r.pos}${r.leg2 ? `|x${r.leg2.k}` : ''}`);
+
+// ---------- karta zgody na lokalizację (zamiast wierszy, dopóki nie ma zgody) ----------
+// Obietnica prywatności zależy od widoku: mapa wczytuje kafelki okolicy, więc serwer OSM widzi IP i fragment mapy.
+// Te zdania muszą mówić to samo co prywatnosc.html.
+const FIND_STOPS = 'żeby znaleźć przystanki w pobliżu i policzyć czas dojścia';
+const MAP_PRIVACY = 'Dokładna pozycja zostaje w telefonie. Serwer OpenStreetMap widzi Twój adres IP i to, jaki fragment mapy się wczytuje.';
+/** @typedef {{who: string, purpose: string, privacy: string, hint: string}} Consent kto pyta, po co, co z danymi, co zamiast zgody */
+/** @type {Consent} */
+export const SECTION_CONSENT = {
+  who: 'Ta sekcja', purpose: FIND_STOPS, privacy: 'Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje.',
+  hint: 'Wolisz bez lokalizacji? Edytuj sekcję i wybierz zapisane miejsce albo przystanek.',
+};
+/** @type {Consent} trasy w okienku pinezki */
+export const ROUTES_CONSENT = {
+  who: 'Mapa', purpose: FIND_STOPS, privacy: MAP_PRIVACY,
+  hint: 'Wolisz bez lokalizacji? W polu „Skąd” wybierz zapisane miejsce albo przystanek.',
+};
+/** @type {Consent} przycisk „◎” na mapie */
+export const LOCATE_CONSENT = {
+  who: 'Mapa', purpose: 'żeby pokazać, gdzie jesteś', privacy: MAP_PRIVACY, hint: 'Mapa i pinezki działają też bez lokalizacji.',
+};
+export const consentHtml = ({ who, purpose, privacy, hint }) => `<div class="empty"><p><b>${who} używa Twojej lokalizacji</b>, ${purpose}. ${privacy}</p>
+      <div class="btns"><button class="btn primary" data-act="gps-allow">Użyj lokalizacji</button>
+      <a class="btn" href="prywatnosc.html">Prywatność</a></div>
+      <p class="hint" style="margin-top:10px">${hint}</p></div>`;
 
 // ---------- wiersz „Pieszo” (r z addWalkRow: dist, sec, door) ----------
 const WALK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -120,7 +145,7 @@ function detailHtml(r, inf, tt, rt) {
   if (r.live) {
     const upd = rt?.byTrip.get(r.k);
     const away = vehPos >= 0 && vehPos <= r.pos ? r.pos - vehPos : -1;
-    const awayTxt = away === 0 ? ' · dojeżdża do Twojego przystanku' : away > 0 ? ` · ${away} ${away === 1 ? 'przystanek' : away < 5 ? 'przystanki' : 'przystanków'} przed Tobą` : '';
+    const awayTxt = away === 0 ? ' · dojeżdża do Twojego przystanku' : away > 0 ? ` · ${away} ${plural(away, 'przystanek', 'przystanki', 'przystanków')} przed Tobą` : '';
     meta.push(`<span class="live-dot"></span>na żywo${r.near ? ` · zbliża się do: ${esc(r.near)}` : ''}${awayTxt}${upd?.label ? ` · pojazd ${esc(upd.label)}` : ''}`);
     if (r.atStop) meta.push('GPS: pojazd stoi przy Twoim przystanku');
     else if (r.vpDist != null) meta.push(`GPS: pojazd ok. ${fmtDist(r.vpDist)} od Twojego przystanku (w linii prostej)`);

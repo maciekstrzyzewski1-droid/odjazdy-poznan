@@ -3,7 +3,8 @@
 import { esc } from './util.js';
 import { nearestAddr } from './addr.js';
 import { recordUse } from './search.js';
-import { addPlace, removePlace, removePlaceMsg, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml } from './pins.js';
+import { ROUTES_CONSENT, LOCATE_CONSENT } from './rows.js';
+import { addPlace, removePlace, removePlaceMsg, isPinned, pinToHome, unpinFromHome, nextColor, pinLetter, pinName, swatchesHtml, colorByArrow } from './pins.js';
 
 const ZOOM = { city: 13, gps: 15, pin: 16, point: 17 };
 const PIN_PX = 30;
@@ -13,8 +14,6 @@ const NAME_STOP_M = 300;   // inaczej „przy: przystanek”
 const ADDR_WAIT_MS = 3000; // przy słabym zasięgu nie czekamy na listę adresów dłużej – nazwa z przystanku
 const ROUTES_KEY = 'map-routes';
 const PIN_GONE = 'Tej pinezki już nie ma';
-const ROUTES_CONSENT = { who: 'Mapa', hint: 'Wolisz bez lokalizacji? W polu „Skąd” wybierz zapisane miejsce albo przystanek.' };
-const LOCATE_CONSENT = { who: 'Mapa', hint: 'Mapa i pinezki działają też bez lokalizacji.' };
 // „◎” jako SVG – znak z czcionki systemowej na każdym telefonie wygląda inaczej
 const TARGET_ICON = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
 
@@ -23,6 +22,7 @@ let view = null;            // zamontowana mapa (nowy obiekt przy każdym render
 let remembered = null;      // ostatni widok { center, zoom }
 let from = { type: 'gps' }; // „Skąd” w okienkach, wspólne dla wszystkich celów
 let point = null;           // punkt z wyszukiwarki { lat, lon, label, to } – ciemny znacznik do stuknięcia obok albo wbicia pinezki
+let draft = null;           // pinezka z otwartego okienka „Nowa pinezka” { lat, lon, name, color } – jeszcze niezapisana
 let routesTo = null;        // cel otwartego okienka z trasami
 
 const $ = (sel, root) => root.querySelector(sel);
@@ -51,16 +51,31 @@ export function destroyMap(map) {
 }
 
 /**
- * Obsługa rzędu próbek ze swatchesHtml: zaznacza stukniętą i podaje jej klucz.
+ * Obsługa rzędu próbek ze swatchesHtml: zaznacza stukniętą albo wskazaną strzałką (z fokusem) i podaje jej klucz.
  * @param {HTMLElement} root element z jednym rzędem próbek
  * @param {(color: string) => void} onColor
  */
 export function bindSwatches(root, onColor) {
-  $('.swatches', root).addEventListener('click', (e) => {
-    const sw = e.target.closest('[data-color]');
-    if (!sw) return;
-    for (const b of root.querySelectorAll('.swatches [data-color]')) b.setAttribute('aria-checked', String(b === sw));
+  const box = $('.swatches', root);
+  const select = (sw) => {
+    for (const b of box.querySelectorAll('[data-color]')) {
+      b.setAttribute('aria-checked', String(b === sw));
+      b.tabIndex = b === sw ? 0 : -1;
+    }
     onColor(sw.dataset.color);
+  };
+  box.addEventListener('click', (e) => {
+    const sw = e.target.closest('[data-color]');
+    if (sw) select(sw);
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return; // np. Alt+← to „wstecz” w przeglądarce
+    const color = colorByArrow(e.target.dataset.color, e.key);
+    if (!color) return;
+    e.preventDefault();
+    const sw = $(`[data-color="${color}"]`, box);
+    sw.focus();
+    select(sw);
   });
 }
 
@@ -95,7 +110,8 @@ function drawTemp(kind, opts) {
 }
 function setPoint(next) { point = next; drawPoint(); }
 const drawPoint = () => drawTemp('point', point && { ...point, name: point.label, letter: '•', cls: 'temp' });
-const drawDraft = ({ lat, lon, name, color }) => drawTemp('draft', { lat, lon, name, cls: `c-${color}` });
+const drawDraft = (d) => drawTemp('draft', d && { lat: d.lat, lon: d.lon, name: d.name, cls: `c-${d.color}` });
+function setDraft(next) { draft = next; drawDraft(draft); }
 
 // ---------- położenie ----------
 // Wołane przy każdym odświeżeniu (onRefresh): kropka i okrąg dokładności; centruje tylko raz, gdy ktoś na to czeka.
@@ -147,7 +163,7 @@ function settle() {
   setAdding(false);
   view.job = null;
   view.centerOnFix = false;
-  drawTemp('draft', null);
+  setDraft(null);
 }
 function suggestName(ctx, lat, lon) {
   const addr = ctx.getAddr();
@@ -163,17 +179,17 @@ async function newPin(ctx, { lat, lng }, label = '') {
   const v = view;
   const job = {};
   v.job = job;
-  const draft = { lat, lon: lng, color: nextColor(ctx.getS().places) };
-  drawDraft({ ...draft, name: label }); // widać od razu, gdzie trafi pinezka – także gdy adresy wczytują się powoli
+  const start = { lat, lon: lng, color: nextColor(ctx.getS().places) };
+  // widać od razu, gdzie trafi pinezka – także gdy adresy wczytują się powoli; zapamięta ją dopiero okienko
+  drawDraft({ ...start, name: label });
   if (!label) {
     await Promise.race([ctx.ensureAddr(), wait(ADDR_WAIT_MS)]);
     if (view !== v || v.job !== job) return; // w międzyczasie inna zakładka, inna pinezka albo okienko
   }
-  newPinSheet(ctx, { ...draft, name: (label || suggestName(ctx, lat, lng)).slice(0, NAME_MAX) });
+  newPinSheet(ctx, { ...start, name: (label || suggestName(ctx, lat, lng)).slice(0, NAME_MAX) });
 }
 function newPinSheet(ctx, start) {
   let color = start.color;
-  drawDraft(start);
   ctx.openSheet(`<h2>Nowa pinezka</h2>
     <label class="field"><span>Nazwa</span><input type="text" id="np-name" maxlength="${NAME_MAX}" value="${esc(start.name)}" autocomplete="off"></label>
     <div class="field"><span id="np-color-l">Kolor</span>${swatchesHtml(color, 'np-color-l')}</div>
@@ -183,7 +199,8 @@ function newPinSheet(ctx, start) {
       <button class="btn primary" id="np-save">Zapisz</button>
     </div>`, (root) => {
     const input = $('#np-name', root);
-    const preview = () => drawDraft({ ...start, color, name: input.value });
+    const preview = () => setDraft({ ...start, color, name: input.value });
+    preview();
     input.addEventListener('input', preview);
     bindSwatches(root, (c) => { color = c; preview(); });
     $('#np-save', root).addEventListener('click', () => {
@@ -195,26 +212,32 @@ function newPinSheet(ctx, start) {
       drawPins();
       openPin(ctx, id);
     });
-    return () => drawTemp('draft', null);
+    return () => setDraft(null);
   });
 }
 
 // ---------- okienka z trasami ----------
 const sheetHead = (name, dot = '') => `<div class="sheet-h"><h2>${dot}${esc(name)}</h2><button class="icon-btn" data-act="sheet-close" aria-label="Zamknij">✕</button></div>`;
-// „Skąd” z pamięci; pinezka usunięta albo taka sama jak cel → moja lokalizacja
-function startFor(ctx, to) {
-  if (from.type === 'place' && !findPlace(ctx, from.id)) from = { type: 'gps' };
-  return sameEp(from, to) ? { type: 'gps' } : from;
+/**
+ * Start tras w okienku: zapamiętane „Skąd”, a gdy to usunięta pinezka albo sam cel – moja lokalizacja.
+ * @param {object} ctx narzędzia aplikacji (tu: getS)
+ * @param {object} to cel tras
+ * @param {object} chosen zapamiętane „Skąd”
+ * @returns {object} punkt startu zapytania
+ */
+export function startFor(ctx, to, chosen) {
+  const gone = chosen.type === 'place' && !findPlace(ctx, chosen.id);
+  return gone || sameEp(chosen, to) ? { type: 'gps' } : chosen;
 }
 function routesHtml(ctx, to) {
   const { radius, window: windowMin } = ctx.getS().settings;
   const now = Date.now();
-  const q = { from: startFor(ctx, to), to, rFrom: radius, rTo: radius, tram: true, bus: true, hidden: [], sort: 'dep' };
+  const q = { from: startFor(ctx, to, from), to, rFrom: radius, rTo: radius, tram: true, bus: true, hidden: [], sort: 'dep' };
   return ctx.resultsHtml(ctx.runQuery(q, now, windowMin), now, { consent: ROUTES_CONSENT });
 }
 function bindFrom(ctx, root, to) {
   const sel = $('#mr-from', root);
-  const sync = () => { sel.innerHTML = ctx.epOptions(startFor(ctx, to), { allowNone: false }); };
+  const sync = () => { sel.innerHTML = ctx.epOptions(startFor(ctx, to, from), { allowNone: false }); };
   const choose = (ep) => {
     const ok = !sameEp(ep, to);
     if (ok) from = ep; else ctx.toast('Start i cel są takie same');
@@ -235,7 +258,7 @@ function bindFrom(ctx, root, to) {
 }
 function routesSheet(ctx, { name, dot, to, buttons }, bind) {
   ctx.openSheet(`${sheetHead(name, dot)}
-    <label class="field"><span>Skąd</span><select id="mr-from">${ctx.epOptions(startFor(ctx, to), { allowNone: false })}</select></label>
+    <label class="field"><span>Skąd</span><select id="mr-from">${ctx.epOptions(startFor(ctx, to, from), { allowNone: false })}</select></label>
     <div class="card">${ctx.live(ROUTES_KEY, () => routesHtml(ctx, to))}</div>
     <div class="sheet-f btns">${buttons}</div>`, (root) => {
     routesTo = to;
@@ -314,34 +337,71 @@ function mountMapSearch(ctx, root, on) {
 }
 
 // ---------- mapa ----------
-// Dokąd patrzy mapa na starcie; atCity = tylko domyślny widok miasta, więc pierwsza pozycja GPS może go zastąpić.
-function startView(ctx, { placeId, pt }) {
+/**
+ * Dokąd patrzy mapa na starcie: pinezka z adresu, punkt z adresu, ostatni widok, pozycja GPS, na końcu całe miasto.
+ * @param {object} ctx narzędzia aplikacji (tu: getS, GPS, POZNAN)
+ * @param {{placeId?: string, pt?: {lat: number, lon: number}}} params cel z adresu (mapParams)
+ * @param {?{center: object, zoom: number}} last ostatni widok mapy
+ * @returns {{center: object, zoom: number, atCity?: true}} atCity = tylko domyślny widok miasta, więc pierwsza pozycja GPS
+ *   może go zastąpić
+ */
+export function startView(ctx, { placeId, pt }, last) {
   const pin = placeId ? findPlace(ctx, placeId) : null;
   if (pin) return { center: [pin.lat, pin.lon], zoom: ZOOM.pin };
   if (pt) return { center: [pt.lat, pt.lon], zoom: ZOOM.point };
-  if (remembered) return remembered;
+  if (last) return last;
   const { pos } = ctx.GPS;
   return pos ? { center: [pos.lat, pos.lon], zoom: ZOOM.gps } : { center: ctx.POZNAN, zoom: ZOOM.city, atCity: true };
 }
 function createMap(L, params) {
   const v = view;
   const { ctx, canvas } = v;
-  const start = startView(ctx, params);
-  const map = L.map(canvas, { zoomControl: false }).setView(start.center, start.zoom);
+  const start = startView(ctx, params, remembered);
+  v.map = L.map(canvas, { zoomControl: false }); // od razu w v, żeby dropMap posprzątał także po błędzie w połowie budowania
+  const map = v.map.setView(start.center, start.zoom);
   osmLayer(L).addTo(map);
   L.control.zoom({ position: 'bottomleft', zoomInTitle: 'Przybliż', zoomOutTitle: 'Oddal' }).addTo(map);
-  Object.assign(v, { L, map, pins: L.layerGroup().addTo(map), centerOnFix: !!start.atCity });
+  Object.assign(v, { L, pins: L.layerGroup().addTo(map), centerOnFix: !!start.atCity });
   map.on('movestart', () => { v.centerOnFix = false; }); // ktoś przesunął mapę – nie wyrywamy mu jej z ręki
   map.on('contextmenu', (e) => newPin(ctx, e.latlng.wrap())); // prawy przycisk i przytrzymanie palca
   map.on('click', (e) => { if (v.adding) newPin(ctx, e.latlng.wrap()); else setPoint(null); }); // stuknięcie obok chowa znacznik z wyszukiwarki
   v.resize = new ResizeObserver(() => map.invalidateSize());
   v.resize.observe(canvas);
-  requestAnimationFrame(() => { if (view === v) map.invalidateSize(); });
-  v.addBtn.disabled = false;
-  v.gpsBtn.disabled = false;
+  requestAnimationFrame(() => { if (v.map) map.invalidateSize(); });
   drawPins();
   drawPoint();
+  drawDraft(draft); // okienko „Nowa pinezka” zostaje otwarte po powrocie do aplikacji, a mapa jest już nowa
   syncGps();
+  v.addBtn.disabled = false;
+  v.gpsBtn.disabled = false;
+}
+function dropMap(v) {
+  v.resize?.disconnect();
+  if (v.map) destroyMap(v.map);
+  v.map = null;
+}
+function showMapError(v, text) {
+  v.canvas.className = 'map-canvas'; // bez klas (i szarego tła) po niedokończonej mapie Leafleta
+  v.canvas.innerHTML = `<div class="empty"><p>${esc(text)}</p></div>`;
+}
+// Dwa różne błędy: Leaflet się nie wczytał (zwykle brak połączenia) albo sama mapa się nie zbudowała (błąd aplikacji).
+// W obu okienko celu z adresu i tak się otwiera – trasy nie potrzebują mapy.
+async function openMap(ctx, v, params) {
+  let L = null;
+  try {
+    L = await ctx.loadLeaflet();
+  } catch (e) {
+    showMapError(v, `${e.message}. Sprawdź połączenie i otwórz mapę jeszcze raz.`);
+  }
+  if (view !== v) return;
+  try {
+    if (L) createMap(L, params);
+  } catch (e) {
+    console.error(e);
+    dropMap(v);
+    showMapError(v, `Błąd mapy: ${e.message}. Otwórz mapę jeszcze raz.`);
+  }
+  openTarget(ctx, params);
 }
 // Cel z adresu (#/map/<id>, #/map?pt=…) otwieramy raz: adres wraca do #/map, więc ponowne render()
 // (powrót do aplikacji, zapis w arkuszu) nie otwiera okienka drugi raz i nie dolicza użycia.
@@ -363,17 +423,12 @@ function mount(ctx, root, params) {
   on(document, 'keydown', (e) => { if (e.key === 'Escape' && v.adding) settle(); });
   if (routesTo) { const to = routesTo; ctx.live(ROUTES_KEY, () => routesHtml(ctx, to)); } // okienko otwarte przed ponownym render()
   ctx.onRefresh(syncGps);
-  ctx.loadLeaflet().then((L) => { if (view === v) createMap(L, params); }).catch((e) => {
-    if (view === v) v.canvas.innerHTML = `<div class="empty"><p>${esc(e.message)}. Sprawdź połączenie i otwórz mapę jeszcze raz.</p></div>`;
-  }).then(() => { if (view === v) openTarget(ctx, params); });
+  openMap(ctx, v, params);
   return () => {
     ac.abort();
     search.destroy();
-    v.resize?.disconnect();
-    if (v.map) {
-      if (!v.centerOnFix) remembered = { center: v.map.getCenter(), zoom: v.map.getZoom() };
-      destroyMap(v.map);
-    }
+    if (v.map && !v.centerOnFix) remembered = { center: v.map.getCenter(), zoom: v.map.getZoom() };
+    dropMap(v);
     view = null;
   };
 }

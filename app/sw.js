@@ -1,8 +1,9 @@
 // Service worker: aplikacja działa bez internetu (sam rozkład), dane na żywo zawsze z sieci.
-const SHELL = 'odjazdy-shell-v9';
+const SHELL = 'odjazdy-shell-v10';
 const DATA = 'odjazdy-data-v1';
 const SHELL_FILES = [
   './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'search-ui.js', 'pins.js', 'map-view.js', 'config.js', 'manifest.webmanifest',
+  'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', // zakładka „Mapa” offline – także przed pierwszym wejściem
   'icons/icon.svg', 'icons/icon-192.png', 'prywatnosc.html',
 ];
 

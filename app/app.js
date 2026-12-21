@@ -3,7 +3,7 @@ import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions,
   pruneTransfers, routeCmp, RT_MAX_ABS_DELAY, walkEstimate, addWalkRow } from './engine.js';
 import { esc, uid, fmtDist, postOf, isTram, badge, plural, mapParams, mapPointHash, PIN_COLORS } from './util.js';
 import { DEFAULT_SETTINGS, normalizeState } from './state.js';
-import { rowKey, rowHtml, walkRowHtml } from './rows.js';
+import { rowKey, rowHtml, walkRowHtml, consentHtml, SECTION_CONSENT } from './rows.js';
 import { recordUse, forget } from './search.js';
 import { decodeAddr } from './addr.js';
 import { mountSearch } from './search-ui.js';
@@ -429,12 +429,6 @@ function sectionSub(sec) {
   if (!sec.to) return `odjazdy: ${a}`;
   return `${a} → ${esc(epLabel(sec.to))}${sec.to.type !== 'stop' ? ` (${fmtDist(sec.rTo)})` : ''}`;
 }
-const SECTION_CONSENT = { who: 'Ta sekcja', hint: 'Wolisz bez lokalizacji? Edytuj sekcję i wybierz zapisane miejsce albo przystanek.' };
-const consentHtml = ({ who, hint }) => `<div class="empty"><p><b>${who} używa Twojej lokalizacji</b>, żeby znaleźć przystanki w pobliżu i policzyć czas dojścia.
-      Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje.</p>
-      <div class="btns"><button class="btn primary" data-act="gps-allow">Użyj lokalizacji</button>
-      <a class="btn" href="prywatnosc.html">Prywatność</a></div>
-      <p class="hint" style="margin-top:10px">${hint}</p></div>`;
 function resultsHtml(res, now, { limit = Infinity, compact = false, consent = SECTION_CONSENT } = {}) {
   if (res.consent) return consentHtml(consent);
   if (res.pending) return `<div class="empty"><p>${esc(res.pending)}</p></div>`;
@@ -745,7 +739,7 @@ function viewSettings() {
 
     <h3 class="sec">Kopia ustawień</h3>
     <div class="btns"><button class="btn" data-act="export">Eksportuj</button><button class="btn" data-act="import">Importuj</button></div>
-    <p class="hint">Miejsca i sekcje są zapisane tylko w tej przeglądarce. Eksport pozwala przenieść je na inne urządzenie.</p>
+    <p class="hint">Miejsca, sekcje, ustawienia i historia wyszukiwania są zapisane tylko w tej przeglądarce. Eksport pozwala przenieść je na inne urządzenie.</p>
     <input type="file" id="import-file" accept="application/json,.json" hidden>
     ${footHtml()}`;
   return { html, title: 'Ustawienia' };
@@ -787,6 +781,8 @@ function loadLeaflet() {
   return leafletP;
 }
 
+const noStopPosMsg = () => (TT ? 'Nie ma już tego przystanku w rozkładzie'
+  : DATA_ERR ? 'Nie udało się wczytać rozkładu – sprawdź połączenie' : 'Rozkład jeszcze się wczytuje – spróbuj za chwilę');
 const pinHex = (color) => PIN_COLORS.find(([k]) => k === color)[1];
 function placeSheet(id, preset = {}) {
   const p = id ? placeById(id) : null;
@@ -813,7 +809,8 @@ function placeSheet(id, preset = {}) {
       if (st.lat == null) return;
       const near = TT ? TT.nearStops(st.lat, st.lon, r) : [];
       const names = [...new Set(near.map((s) => TT.stops[s.i].name))];
-      info.innerHTML = `${st.lat.toFixed(5)}, ${st.lon.toFixed(5)} · <b>${fmtPosts(near.length)}</b> w promieniu ${fmtDist(r)}${names.length ? `: ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? '…' : ''}` : ''}`;
+      const posts = ` · <b>${fmtPosts(near.length)}</b> w promieniu ${fmtDist(r)}${names.length ? `: ${esc(names.slice(0, 6).join(', '))}${names.length > 6 ? '…' : ''}` : ''}`;
+      info.innerHTML = `${st.lat.toFixed(5)}, ${st.lon.toFixed(5)}${TT ? posts : ''}`; // bez rozkładu „0 słupków” byłoby nieprawdą
       if (!map) return;
       const ll = [st.lat, st.lon];
       if (!marker) {
@@ -847,18 +844,23 @@ function placeSheet(id, preset = {}) {
       circle?.setStyle({ color: pinHex(color) });
     });
     $('#pl-gps', root).addEventListener('click', async (ev) => {
-      ev.currentTarget.disabled = true;
-      try { const pos = await getPositionOnce(); S = { ...S, settings: { ...S.settings, gpsOk: true } }; save(); st.lat = pos.lat; st.lon = pos.lon; update(); center(17); if (pos.acc > 100) toast(`Dokładność tylko ±${Math.round(pos.acc)} m – popraw punkt na mapie`); }
-      catch (e) { toast(e.message); }
-      finally { ev.currentTarget.disabled = false; }
+      const btn = ev.currentTarget; // po await currentTarget jest już null
+      btn.disabled = true;
+      try {
+        const pos = await getPositionOnce();
+        S = { ...S, settings: { ...S.settings, gpsOk: true } }; save();
+        if (!root.isConnected) return; // arkusz zamknięty w trakcie ustalania pozycji
+        st.lat = pos.lat; st.lon = pos.lon; update(); center(17);
+        if (pos.acc > 100) toast(`Dokładność tylko ±${Math.round(pos.acc)} m – popraw punkt na mapie`);
+      } catch (e) { toast(e.message); }
+      finally { btn.disabled = false; }
     });
     $('#pl-stop', root).addEventListener('click', () => {
       pickTarget((s) => {
-        // arkusz można otworzyć z Ustawień, zanim wczyta się rozkład – wtedy przystanku nie ma skąd wziąć
-        if (s.k === 'stop' && !TT) { toast('Rozkład jeszcze się wczytuje – spróbuj za chwilę'); return false; }
-        // przystanek z historii przeniesionej ze starych „Ostatnich” nie ma współrzędnych – bierzemy je z rozkładu
-        const pos = s.k === 'stop' ? TT.groupByName.get(s.id) : s;
-        if (pos?.lat == null) { toast('Nie ma już tego przystanku w rozkładzie'); return false; }
+        // położenie przystanku z rozkładu, a gdy jeszcze go nie ma (arkusz otwarty z Ustawień) – z historii;
+        // pozycje przeniesione ze starych „Ostatnich” nie mają współrzędnych
+        const pos = s.k === 'stop' && TT ? TT.groupByName.get(s.id) : s;
+        if (pos?.lat == null) { toast(noStopPosMsg()); return false; }
         st.lat = pos.lat; st.lon = pos.lon;
         const nameInp = $('#pl-name', root);
         if (!nameInp.value.trim()) nameInp.value = s.label;
@@ -1115,6 +1117,7 @@ function applyTheme() {
 function safeRender() {
   try { render(); } catch (e) {
     console.error(e);
+    ON_REFRESH = []; // funkcje widoku, który się nie zbudował
     $('#view').classList.remove('full');
     $('#view').innerHTML = `<div class="banner err">Błąd widoku: ${esc(e.message)}</div><a class="link" href="#/">Strona główna</a>`;
   }
