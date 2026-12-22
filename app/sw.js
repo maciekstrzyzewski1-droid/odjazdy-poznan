@@ -1,8 +1,8 @@
 // Service worker: aplikacja działa bez internetu (sam rozkład), dane na żywo zawsze z sieci.
-const SHELL = 'odjazdy-shell-v10';
+const SHELL = 'odjazdy-shell-v11';
 const DATA = 'odjazdy-data-v1';
 const SHELL_FILES = [
-  './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'search-ui.js', 'pins.js', 'map-view.js', 'config.js', 'manifest.webmanifest',
+  './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'search-ui.js', 'pins.js', 'gps.js', 'map-view.js', 'config.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', // zakładka „Mapa” offline – także przed pierwszym wejściem
   'icons/icon.svg', 'icons/icon-192.png', 'prywatnosc.html',
 ];
@@ -78,10 +78,26 @@ async function immutable(req, path) {
   const cache = await caches.open(DATA);
   const hit = await cache.match(req, { ignoreSearch: true });
   if (hit) return hit;
+  // Adresy zmieniają się co tydzień prawie tylko nazwą pliku, więc bez sieci starsza lista jest lepsza niż żadna.
+  // Rozkładu i numerów kursów to nie dotyczy: te dwa pliki muszą do siebie pasować.
+  if (!/\/addr-/.test(path)) return download(req, path, cache);
+  let res = null, failure = null;
+  try { res = await download(req, path, cache); } catch (err) { failure = err; }
+  if (res?.ok) return res;
+  const older = await olderAddr(cache);
+  if (older) return fromCache(older);
+  if (failure) throw failure;
+  return res;
+}
+async function olderAddr(cache) {
+  const key = (await cache.keys()).find((k) => /\/data\/addr-[0-9a-f]+\.json$/.test(new URL(k.url).pathname));
+  return key ? cache.match(key) : null;
+}
+async function download(req, path, cache) {
   const res = await fetch(req);
   if (res.ok) {
     await cache.put(req, res.clone());
-    await prune(cache, path); // usuń starsze wersje tego samego rodzaju pliku
+    await prune(cache, path); // starsze wersje tego samego rodzaju pliku – dopiero gdy nowa jest już w pamięci
   }
   return res;
 }

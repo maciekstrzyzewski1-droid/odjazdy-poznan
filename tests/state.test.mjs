@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeState, DEFAULT_SETTINGS } from '../app/state.js';
+import { normalizeState, allowGps, readImport, IMPORT_MAX_BYTES, DEFAULT_SETTINGS } from '../app/state.js';
 
 test('normalizeState: puste wejście daje domyślny stan', () => {
   const s = normalizeState(null);
@@ -84,4 +84,33 @@ test('normalizeState: scala duplikaty k+id i przycina do 30 czasów i 200 pozycj
   assert.equal(normalizeState({ history: many }, 2000).history.length, 200);
   const t = Array.from({ length: 40 }, (_, i) => 100 - i);
   assert.equal(normalizeState({ history: [{ k: 'stop', id: 'A', label: 'A', t }] }, 200).history[0].t.length, 30);
+});
+
+test('zgoda mapy: domyślnie brak, także u osób ze zgodą sekcji', () => {
+  assert.equal(normalizeState(null).settings.mapGpsOk, false);
+  assert.equal(normalizeState({ settings: { gpsOk: true } }).settings.mapGpsOk, false);
+});
+test('allowGps: zgoda sekcji nie włącza mapy, zgoda mapy nie włącza sekcji; bez mutacji', () => {
+  const s = normalizeState(null);
+  const flags = ({ settings }) => [settings.gpsOk, settings.mapGpsOk];
+  assert.deepEqual(flags(allowGps(s, 'gpsOk')), [true, false]);
+  assert.deepEqual(flags(allowGps(s, 'mapGpsOk')), [false, true]);
+  assert.deepEqual(flags(s), [false, false]);
+  assert.equal(allowGps(s, 'rt2'), s); // nieznana zgoda – bez zmian
+});
+
+const fileOf = (data, size) => { const text = JSON.stringify(data); return { size: size ?? text.length, text: async () => text }; };
+test('readImport: zgody i adres pośrednika zostają takie, jak na urządzeniu', async () => {
+  const device = normalizeState({ settings: { gpsOk: false, mapGpsOk: true, rtUrl: 'https://moj.example/rt', speed: 80 } });
+  const file = { places: [{ id: 'a', name: 'Dom', lat: 52.4, lon: 16.9 }], settings: { gpsOk: true, mapGpsOk: false, rtUrl: 'https://obcy.example/rt', speed: 95 } };
+  const s = await readImport(fileOf(file), device);
+  assert.deepEqual([s.settings.gpsOk, s.settings.mapGpsOk, s.settings.rtUrl], [false, true, 'https://moj.example/rt']);
+  assert.deepEqual([s.settings.speed, s.places[0].name], [95, 'Dom']); // reszta z pliku
+  const fresh = await readImport(fileOf({ settings: { gpsOk: true, mapGpsOk: true, rtUrl: 'https://obcy.example/rt' } }), normalizeState(null));
+  assert.deepEqual([fresh.settings.gpsOk, fresh.settings.mapGpsOk, fresh.settings.rtUrl], [false, false, '']);
+});
+test('readImport: za duży plik odrzucony przed odczytem', async () => {
+  const file = { size: IMPORT_MAX_BYTES + 1, text: () => { throw new Error('plik został odczytany'); } };
+  await assert.rejects(readImport(file, normalizeState(null)), /^Error: Plik jest za duży$/);
+  await assert.rejects(readImport({ size: 3, text: async () => 'abc' }, normalizeState(null)), SyntaxError);
 });

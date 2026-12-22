@@ -56,6 +56,7 @@ export function normalize(s) {
 }
 
 // ---------- rozkład ----------
+const WIDEN_STEPS_M = [600, 800, 1000];
 export class Timetable {
   constructor(tt, meta = {}) {
     if (tt.v !== 1) throw new Error('Nieobsługiwana wersja danych');
@@ -149,6 +150,23 @@ export class Timetable {
       if (d <= radius) out.push({ i: s.i, dist: d });
     }
     return out.sort((a, b) => a.dist - b.dist);
+  }
+
+  /**
+   * Przystanki w promieniu, a gdy nie ma żadnego – w najmniejszym z WIDEN_STEPS_M, w którym jakiś jest.
+   * @param {number} lat
+   * @param {number} lon
+   * @param {number} radius promień z ustawień (m)
+   * @returns {{stops: {i: number, dist: number}[], radius: number}} radius = promień, w którym naprawdę szukaliśmy
+   */
+  nearStopsWiden(lat, lon, radius) {
+    let used = radius, stops = this.nearStops(lat, lon, radius);
+    for (const step of WIDEN_STEPS_M) {
+      if (stops.length) break;
+      if (step <= radius) continue;
+      used = step; stops = this.nearStops(lat, lon, step);
+    }
+    return { stops, radius: used };
   }
 
   searchGroups(q, limit = 30) {
@@ -271,6 +289,7 @@ export class Timetable {
     minTransferSec = 120, maxWalkM = 250, maxWaitMs = 30 * 60000,
     walkSec = (d) => Math.round((d * 1.3) / 80 * 60),
   } = {}) {
+    if (!origin.length || !dest.length) return [];
     const destMap = new Map(dest.map((d) => [d.i, d]));
     const destPat = new Map(); // wzorzec -> [[pozycja, offset do drzwi celu]]
     for (const d of dest) {

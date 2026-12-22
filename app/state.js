@@ -14,7 +14,8 @@ export const DEFAULT_SETTINGS = {
   hideWorse: false,
   xfer: true,       // połączenia z jedną przesiadką (gdy wyraźnie szybsze)
   xferMin: 2,       // minimalny czas na przesiadkę (min)
-  gpsOk: false,     // użytkownik zobaczył wyjaśnienie i zgodził się na lokalizację
+  gpsOk: false,     // zgoda na lokalizację w sekcjach i „W pobliżu” (po wyjaśnieniu)
+  mapGpsOk: false,  // osobna zgoda na „Mapie” – tam serwer OpenStreetMap widzi okolicę użytkownika
   walk: true,       // wiersz „Pieszo” w zapytaniach z celem
 };
 
@@ -103,4 +104,31 @@ export function normalizeState(raw, nowMs = Date.now()) {
     history: normalizeHistory(s, nowMs),
     nearby: s.nearby && typeof s.nearby === 'object' ? { src: isStr(s.nearby.src) ? s.nearby.src : 'gps', r: clamp(+s.nearby.r || 400, 100, 2000) } : { src: 'gps', r: 400 },
   };
+}
+
+const GPS_CONSENTS = ['gpsOk', 'mapGpsOk'];
+const DEVICE_ONLY = [...GPS_CONSENTS, 'rtUrl']; // plik ustawień nie udziela zgód i nie zmienia serwera danych na żywo
+export const IMPORT_MAX_BYTES = 1_000_000;
+
+/**
+ * Zapisuje jedną zgodę na lokalizację; druga zostaje bez zmian.
+ * @param {object} state stan aplikacji
+ * @param {'gpsOk'|'mapGpsOk'} key zgoda sekcji albo mapy
+ * @returns {object} nowy stan (przy nieznanym kluczu – ten sam)
+ */
+export function allowGps(state, key) {
+  return GPS_CONSENTS.includes(key) ? { ...state, settings: { ...state.settings, [key]: true } } : state;
+}
+
+/**
+ * Czyta plik ustawień. Zgody na lokalizację i adres pośrednika danych na żywo zostają takie, jak na urządzeniu.
+ * @param {{size: number, text: () => Promise<string>}} file wybrany plik (File)
+ * @param {object} current obecny stan aplikacji
+ * @returns {Promise<object>} nowy stan; odrzucone, gdy plik jest za duży (jeszcze przed odczytem) albo nie jest poprawnym JSON
+ */
+export async function readImport(file, current) {
+  if (file.size > IMPORT_MAX_BYTES) throw new Error('Plik jest za duży');
+  const data = normalizeState(JSON.parse(await file.text()));
+  const kept = Object.fromEntries(DEVICE_ONLY.map((k) => [k, current.settings[k]]));
+  return { ...data, settings: { ...data.settings, ...kept } };
 }

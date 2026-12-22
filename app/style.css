@@ -115,6 +115,7 @@ main.full { flex: 1; min-height: 0; width: 100%; max-width: none; margin: 0; pad
 .row.walk .nw { white-space: nowrap; }
 .row.walk .hm .lbl { font-family: var(--sans); }
 .rows + .hint { margin: 0; padding: 0 14px 12px; }
+.rows-note { margin: 0; padding: 12px 14px 10px; }
 .badge.sm { min-width: 34px; height: 24px; font-size: 13px; border-radius: 6px; }
 .badge.sm.bus, .badge.sm.night, .badge.sm.sub { border-radius: 12px; }
 .main { min-width: 0; }

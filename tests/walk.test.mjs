@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { walkEstimate, addWalkRow, markWorse, WALK_MAX_SEC } from '../app/engine.js';
-import { walkRowHtml, rowKey } from '../app/rows.js';
+import { Timetable, serviceBase, walkEstimate, addWalkRow, markWorse, WALK_MAX_SEC } from '../app/engine.js';
+import { walkRowHtml, rowKey, widenNote } from '../app/rows.js';
 const A = { lat: 52.4064, lon: 16.9252 };
 const north = (m) => ({ lat: A.lat + m / 111194.93, lon: A.lon });
 const opts = { speed: 80, detour: 1.3 };
@@ -83,4 +83,50 @@ test('markWorse: pieszo nie przygasza i nie jest przygaszane', () => {
   markWorse([walk, rideNow], T);
   assert.equal(walk.best, true);
   assert.equal(rideNow.worse, null);
+});
+
+// linia 1: dwa przystanki 550 m i 750 m na północ od A, a potem cel 5 km dalej; kursy co 10 min od 9:00
+const D = '20261219';
+const TT = new Timetable({
+  v: 1, dates: [D],
+  stops: [['S0', 'Bliżej', 'BLIZ01', north(550).lat, A.lon, 'A'], ['S1', 'Dalej', 'DALE01', north(750).lat, A.lon, 'A'], ['S2', 'Cel', 'CEL01', north(5000).lat, A.lon, 'A']],
+  routes: [['R1', '1', 3, '', '', 'MPK', {}]], headsigns: ['Cel'], services: [[0]],
+  patterns: { s: [[0, 1, 2]], d: [[0, 60, 600]], a: [null], f: [null], sq: [null], start: [0, 6] },
+  trips: { r: [0, 0, 0, 0, 0, 0], h: [0, 0, 0, 0, 0, 0], s: [0, 0, 0, 0, 0, 0], t: [0, 1, 2, 3, 4, 5].map((i) => 32400 + i * 600), n: ['', '', '', '', '', ''], w: [0, 0, 0, 0, 0, 0], q: [0, 0, 0, 0, 0, 0] },
+}, {});
+const stopIds = (area) => area.stops.map((s) => TT.stops[s.i].id);
+test('nearStopsWiden: promień z ustawień wystarcza → bez poszerzania', () => {
+  const area = TT.nearStopsWiden(A.lat, A.lon, 700);
+  assert.deepEqual([area.radius, stopIds(area)], [700, ['S0']]);
+});
+test('nearStopsWiden: najmniejszy z 600/800/1000 m, w którym jest przystanek', () => {
+  const near = TT.nearStopsWiden(A.lat, A.lon, 400);
+  assert.deepEqual([near.radius, stopIds(near)], [600, ['S0']]);           // drugi przystanek (750 m) zostaje poza promieniem
+  const from = north(-200);                                                // 750 m i 950 m
+  assert.deepEqual([TT.nearStopsWiden(from.lat, from.lon, 400).radius, stopIds(TT.nearStopsWiden(from.lat, from.lon, 400))], [800, ['S0']]);
+  const far = north(-400);                                                 // 950 m i 1150 m
+  assert.deepEqual([TT.nearStopsWiden(far.lat, far.lon, 400).radius, stopIds(TT.nearStopsWiden(far.lat, far.lon, 400))], [1000, ['S0']]);
+});
+test('nearStopsWiden: nic do 1000 m → pusta lista i promień, do którego naprawdę szukaliśmy', () => {
+  const nowhere = north(-2000);
+  assert.deepEqual(TT.nearStopsWiden(nowhere.lat, nowhere.lon, 400), { stops: [], radius: 1000 });
+  assert.deepEqual(TT.nearStopsWiden(nowhere.lat, nowhere.lon, 1500), { stops: [], radius: 1500 }); // własny promień większy niż 1000 m
+});
+test('widenNote: prawdziwe liczby; bez poszerzania – pusty tekst', () => {
+  assert.equal(widenNote(400, 600), 'Najbliższy przystanek jest dalej niż 400 m – szukamy do 600 m.');
+  assert.equal(widenNote(300, 1000), 'Najbliższy przystanek jest dalej niż 300 m – szukamy do 1,0 km.');
+  assert.equal(widenNote(400, 400), '');
+});
+test('bez przystanków na jednym końcu nie ma kursów, a wiersz „Pieszo” zostaje – także przy dalekim celu', () => {
+  const t0 = serviceBase(D) + 9 * 3600000, t1 = t0 + 60 * MIN;
+  const stop = (i) => [{ i, walk: 0, dist: 0 }];
+  assert.ok(TT.connections(stop(0), stop(2), t0, t1).length > 0); // kursy są, gdy przystanki są
+  for (const [o, d] of [[stop(0), []], [[], stop(2)], [[], []]]) {
+    const rows = [...TT.connections(o, d, t0, t1), ...TT.transferConnections(o, d, t0, t1)];
+    assert.deepEqual(rows, []);
+    for (const m of [600, 5000]) { // 5 km = ponad 45 min
+      const [walk, ...rest] = addWalkRow(rows, walkEstimate(A, north(m), opts), T);
+      assert.deepEqual([walk.walkOnly, rest.length], [true, 0]);
+    }
+  }
 });

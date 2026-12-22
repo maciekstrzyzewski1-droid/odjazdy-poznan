@@ -1,5 +1,5 @@
 // Odjazdy Poznań – zakładka „Mapa”: pinezki, położenie GPS, wbijanie pinezek i okienka z trasami.
-// Leaflet 1.9.4 wczytuje app.js (loadLeaflet); stan, zapytania i arkusze przychodzą w ctx.
+// Leaflet 1.9.4 wczytuje się dopiero przy pierwszej mapie (loadLeaflet); stan, zapytania i arkusze przychodzą w ctx.
 import { esc } from './util.js';
 import { nearestAddr } from './addr.js';
 import { recordUse } from './search.js';
@@ -13,6 +13,7 @@ const NAME_ADDR_M = 40;    // nazwa z adresu: najbliższy numer do tylu metrów
 const NAME_STOP_M = 300;   // inaczej „przy: przystanek”
 const ADDR_WAIT_MS = 3000; // przy słabym zasięgu nie czekamy na listę adresów dłużej – nazwa z przystanku
 const ROUTES_KEY = 'map-routes';
+const BANNER_KEY = 'map-banner';
 const PIN_GONE = 'Tej pinezki już nie ma';
 // „◎” jako SVG – znak z czcionki systemowej na każdym telefonie wygląda inaczej
 const TARGET_ICON = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
@@ -31,6 +32,26 @@ const findPlace = (ctx, id) => ctx.getS().places.find((p) => p.id === id);
 const sameEp = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---------- wspólne z arkuszem miejsca (app.js) ----------
+let leafletP = null;
+/**
+ * Wczytuje Leaflet (raz). Po błędzie następne wywołanie próbuje od nowa.
+ * @param {Document} [doc] podstawiane w testach
+ * @param {Window} [win] podstawiane w testach
+ * @returns {Promise<object>} L; odrzucone także wtedy, gdy skrypt się wczytał, ale nie utworzył window.L
+ */
+export function loadLeaflet(doc = globalThis.document, win = globalThis.window) {
+  if (win.L) return Promise.resolve(win.L);
+  leafletP ??= new Promise((resolve, reject) => {
+    const fail = () => { leafletP = null; reject(new Error('Nie udało się wczytać mapy')); };
+    doc.head.appendChild(Object.assign(doc.createElement('link'), { rel: 'stylesheet', href: 'vendor/leaflet/leaflet.css' }));
+    doc.head.appendChild(Object.assign(doc.createElement('script'), {
+      src: 'vendor/leaflet/leaflet.js', onerror: fail,
+      onload: () => { if (win.L) resolve(win.L); else fail(); }, // np. strona błędu ze statusem 200 zamiast skryptu
+    }));
+  });
+  return leafletP;
+}
+
 /**
  * Warstwa kafelków OpenStreetMap z wymaganą atrybucją.
  * @param {object} L Leaflet
@@ -114,13 +135,16 @@ const drawDraft = (d) => drawTemp('draft', d && { lat: d.lat, lon: d.lon, name: 
 function setDraft(next) { draft = next; drawDraft(draft); }
 
 // ---------- położenie ----------
+// Mapa ma własną zgodę: zgoda sekcji obiecuje, że lokalizacja nigdzie nie trafia, a tu kafelki zdradzają okolicę serwerowi OSM.
+const mapGpsOk = (ctx) => ctx.getS().settings.mapGpsOk;
+const mapPos = (ctx) => (mapGpsOk(ctx) ? ctx.GPS.pos : null);
 // Wołane przy każdym odświeżeniu (onRefresh): kropka i okrąg dokładności; centruje tylko raz, gdy ktoś na to czeka.
 function syncGps() {
   if (!view) return;
   const { ctx, L, map } = view;
-  if (ctx.getS().settings.gpsOk) ctx.startGps();
+  if (mapGpsOk(ctx)) ctx.startGps();
   if (!map) return;
-  const { pos } = ctx.GPS;
+  const pos = mapPos(ctx);
   if (!pos) { view.gps?.group.remove(); view.gps = null; return; }
   const ll = [pos.lat, pos.lon];
   if (!view.gps) {
@@ -137,7 +161,7 @@ function syncGps() {
 }
 function locate(ctx) {
   settle();
-  if (!ctx.getS().settings.gpsOk) { consentSheet(ctx); return; }
+  if (!mapGpsOk(ctx)) { consentSheet(ctx); return; }
   view.centerOnFix = true;
   syncGps();
   if (ctx.GPS.pos) return;
@@ -191,7 +215,7 @@ async function newPin(ctx, { lat, lng }, label = '') {
 function newPinSheet(ctx, start) {
   let color = start.color;
   ctx.openSheet(`<h2>Nowa pinezka</h2>
-    <label class="field"><span>Nazwa</span><input type="text" id="np-name" maxlength="${NAME_MAX}" value="${esc(start.name)}" autocomplete="off"></label>
+    <label class="field"><span>Nazwa</span><input type="text" id="np-name" maxlength="${NAME_MAX}" value="${esc(start.name)}" autocomplete="off" spellcheck="false"></label>
     <div class="field"><span id="np-color-l">Kolor</span>${swatchesHtml(color, 'np-color-l')}</div>
     <label class="check"><input type="checkbox" id="np-home"> Pokaż też na ekranie Trasy</label>
     <div class="btns" style="margin-top:14px">
@@ -229,12 +253,27 @@ export function startFor(ctx, to, chosen) {
   const gone = chosen.type === 'place' && !findPlace(ctx, chosen.id);
   return gone || sameEp(chosen, to) ? { type: 'gps' } : chosen;
 }
-function routesHtml(ctx, to) {
-  const { radius, window: windowMin } = ctx.getS().settings;
-  const now = Date.now();
-  const q = { from: startFor(ctx, to, from), to, rFrom: radius, rTo: radius, tram: true, bus: true, hidden: [], sort: 'dep' };
-  return ctx.resultsHtml(ctx.runQuery(q, now, windowMin), now, { consent: ROUTES_CONSENT });
+/**
+ * Zapytanie o trasy w okienku. Mapa nie ma suwaka promienia, więc gdy w promieniu z ustawień nie ma przystanku, szuka dalej (widen).
+ * @param {object} ctx narzędzia aplikacji (tu: getS)
+ * @param {object} to cel tras
+ * @param {object} chosen zapamiętane „Skąd”
+ * @returns {object} zapytanie dla runQuery
+ */
+export function routesQuery(ctx, to, chosen) {
+  const { radius } = ctx.getS().settings;
+  return {
+    from: startFor(ctx, to, chosen), to, rFrom: radius, rTo: radius, widen: true, gpsKey: ROUTES_CONSENT.key,
+    tram: true, bus: true, hidden: [], sort: 'dep',
+  };
 }
+function routesHtml(ctx, to) {
+  const now = Date.now();
+  return ctx.resultsHtml(ctx.runQuery(routesQuery(ctx, to, from), now, ctx.getS().settings.window), now, { consent: ROUTES_CONSENT });
+}
+// odświeżane części okienka; mount() podłącza je ponownie po render(), bo okienko zostaje otwarte
+const liveBanner = (ctx) => ctx.live(BANNER_KEY, ctx.dataBanner);
+const liveRoutes = (ctx, to) => ctx.live(ROUTES_KEY, () => routesHtml(ctx, to));
 function bindFrom(ctx, root, to) {
   const sel = $('#mr-from', root);
   const sync = () => { sel.innerHTML = ctx.epOptions(startFor(ctx, to, from), { allowNone: false }); };
@@ -258,8 +297,9 @@ function bindFrom(ctx, root, to) {
 }
 function routesSheet(ctx, { name, dot, to, buttons }, bind) {
   ctx.openSheet(`${sheetHead(name, dot)}
+    ${liveBanner(ctx)}
     <label class="field"><span>Skąd</span><select id="mr-from">${ctx.epOptions(startFor(ctx, to, from), { allowNone: false })}</select></label>
-    <div class="card">${ctx.live(ROUTES_KEY, () => routesHtml(ctx, to))}</div>
+    <div class="card">${liveRoutes(ctx, to)}</div>
     <div class="sheet-f btns">${buttons}</div>`, (root) => {
     routesTo = to;
     bindFrom(ctx, root, to);
@@ -339,6 +379,7 @@ function mountMapSearch(ctx, root, on) {
 // ---------- mapa ----------
 /**
  * Dokąd patrzy mapa na starcie: pinezka z adresu, punkt z adresu, ostatni widok, pozycja GPS, na końcu całe miasto.
+ * Pozycja GPS liczy się tylko przy zgodzie mapy (mapGpsOk).
  * @param {object} ctx narzędzia aplikacji (tu: getS, GPS, POZNAN)
  * @param {{placeId?: string, pt?: {lat: number, lon: number}}} params cel z adresu (mapParams)
  * @param {?{center: object, zoom: number}} last ostatni widok mapy
@@ -350,14 +391,22 @@ export function startView(ctx, { placeId, pt }, last) {
   if (pin) return { center: [pin.lat, pin.lon], zoom: ZOOM.pin };
   if (pt) return { center: [pt.lat, pt.lon], zoom: ZOOM.point };
   if (last) return last;
-  const { pos } = ctx.GPS;
+  const pos = mapPos(ctx);
   return pos ? { center: [pos.lat, pos.lon], zoom: ZOOM.gps } : { center: ctx.POZNAN, zoom: ZOOM.city, atCity: true };
 }
+/**
+ * Czy Leaflet ma symulować przytrzymanie palca. iOS nie wysyła contextmenu, a domyślny warunek Leafleta szuka słowa „Safari”,
+ * którego nie ma aplikacja otwarta z ekranu głównego. Chrome na Androidzie ma własne contextmenu – tam symulacja otwierałaby
+ * drugie okienko.
+ * @param {{touchNative: boolean, mobile: boolean, webkit: boolean, chrome: boolean}} browser L.Browser
+ * @returns {boolean}
+ */
+export const tapHoldFor = ({ touchNative, mobile, webkit, chrome }) => !!(touchNative && mobile && webkit && !chrome);
 function createMap(L, params) {
   const v = view;
   const { ctx, canvas } = v;
   const start = startView(ctx, params, remembered);
-  v.map = L.map(canvas, { zoomControl: false }); // od razu w v, żeby dropMap posprzątał także po błędzie w połowie budowania
+  v.map = L.map(canvas, { zoomControl: false, tapHold: tapHoldFor(L.Browser) }); // od razu w v, żeby dropMap posprzątał także po błędzie w połowie budowania
   const map = v.map.setView(start.center, start.zoom);
   osmLayer(L).addTo(map);
   L.control.zoom({ position: 'bottomleft', zoomInTitle: 'Przybliż', zoomOutTitle: 'Oddal' }).addTo(map);
@@ -389,7 +438,7 @@ function showMapError(v, text) {
 async function openMap(ctx, v, params) {
   let L = null;
   try {
-    L = await ctx.loadLeaflet();
+    L = await loadLeaflet();
   } catch (e) {
     showMapError(v, `${e.message}. Sprawdź połączenie i otwórz mapę jeszcze raz.`);
   }
@@ -421,7 +470,7 @@ function mount(ctx, root, params) {
   on(v.addBtn, 'click', () => { const start = !v.adding; settle(); setAdding(start); });
   on($('#map-cancel', root), 'click', settle);
   on(document, 'keydown', (e) => { if (e.key === 'Escape' && v.adding) settle(); });
-  if (routesTo) { const to = routesTo; ctx.live(ROUTES_KEY, () => routesHtml(ctx, to)); } // okienko otwarte przed ponownym render()
+  if (routesTo) { liveBanner(ctx); liveRoutes(ctx, routesTo); } // okienko otwarte przed ponownym render()
   ctx.onRefresh(syncGps);
   openMap(ctx, v, params);
   return () => {
@@ -437,13 +486,13 @@ function mount(ctx, root, params) {
  * Widok „Mapa” dla render() w app.js.
  * @param {object} ctx narzędzia aplikacji (getS, setS, TT, GPS, runQuery, resultsHtml, openSheet… – patrz mapCtx w app.js)
  * @param {{placeId?: string, pt?: {lat: number, lon: number, label: string}}} params z mapParams
- * @returns {{html: string, title: string, gps: true, full: true, after: (root: HTMLElement) => () => void}}
+ * @returns {{html: string, title: string, gps: boolean, full: true, after: (root: HTMLElement) => () => void}}
  */
 export function viewMap(ctx, params) {
   const html = `<div class="mapfull">
     <div class="map-canvas" role="region" aria-label="Mapa"></div>
     <div class="map-search">
-      <input type="search" id="map-q" placeholder="Przystanek, adres albo pinezka" aria-label="Szukaj na mapie" autocomplete="off" enterkeyhint="search">
+      <input type="search" id="map-q" placeholder="Przystanek, adres albo pinezka" aria-label="Szukaj na mapie" autocomplete="off" spellcheck="false" enterkeyhint="search">
       <div class="sg" id="map-sg" hidden></div>
     </div>
     <div class="map-hint" role="status" hidden><span>Stuknij mapę, żeby wbić pinezkę</span><button id="map-cancel">Anuluj</button></div>
@@ -452,5 +501,5 @@ export function viewMap(ctx, params) {
       <button class="map-btn add" id="map-add" aria-label="Wbij pinezkę" title="Wbij pinezkę" aria-pressed="false" disabled>+</button>
     </div>
   </div>`;
-  return { html, title: 'Mapa', gps: true, full: true, after: (root) => mount(ctx, root, params) };
+  return { html, title: 'Mapa', gps: mapGpsOk(ctx), full: true, after: (root) => mount(ctx, root, params) };
 }

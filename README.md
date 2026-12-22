@@ -12,22 +12,27 @@ w wybranym promieniu (np. 400 m) do celu (np. „Praca”) – także te, które
   późniejszy kurs dowiezie szybciej (np. linia jadąca okrężnie). Nic nie jest ukrywane, chyba że to włączysz.
 - **Pieszo**: w każdym zapytaniu z celem wiersz „Pieszo” z odległością, czasem dojścia („ok. 20 min”) i godziną
   dotarcia; liczy się do „najszybciej”, ale nie przygasza kursów. Widoczny, gdy pieszo to najwyżej 45 min albo gdy
-  pieszo dotrzesz najwcześniej. Wyłączysz go w Ustawieniach („Pokazuj dojście pieszo jako opcję”).
+  pieszo dotrzesz najwcześniej – także wtedy, gdy w okolicy nie ma przystanku albo kursu.
+  Wyłączysz go w Ustawieniach („Pokazuj dojście pieszo jako opcję”).
 - **W pobliżu**: wszystkie odjazdy z przystanków wokół Ciebie (promień 100–1000 m).
 - **Szukaj**: jedno pole na przystanki, pinezki i adresy Poznania (po początkach słów, przystanki także po środku słowa:
-  „aponiera” → Rondo Kaponiera; bez polskich znaków też działa).
+  „aponiera” → Rondo Kaponiera; bez polskich znaków też działa). Adres można wpisać z „ul.”, „os.”, „al.” lub „pl.”
+  na początku i z „Poznań” na końcu.
   Pamięta to, co wybierasz (często i niedawno na górze); historia zostaje w telefonie, można ją wyczyścić.
   Ulica wybrana bez numeru wpisuje się do pola i czeka na numer. Tablica przystanku ma filtr słupków i „Dokąd?”.
 - **Mapa** z kolorowymi pinezkami (8 kolorów): przytrzymaj mapę albo użyj „+”. Stuknięcie pinezki pokazuje wszystkie opcje
   dojazdu od Ciebie (albo z wybranego miejsca lub przystanku). Pinezka to to samo co „Miejsce”; można ją przypiąć na „Trasy”.
+  Gdy w promieniu z ustawień nie ma przystanku, mapa i „Dokąd?” szukają dalej (do 600, 800 albo 1000 m) i mówią o tym.
+  Lokalizacja na mapie ma osobną zgodę, bo serwer OpenStreetMap widzi wtedy okolicę użytkownika.
 - **Przesiadki**: obok połączeń bezpośrednich – opcje z jedną przesiadką (z dojściem do 250 m między słupkami),
   ale tylko gdy wyraźnie wygrywają (bezpośredni kurs wyjeżdżający nie wcześniej i najwyżej 2 min wolniejszy wygrywa).
   Przy opóźnieniu pierwszego kursu aplikacja ostrzega „przesiadka zagrożona”.
 - **Na żywo**: opóźnienia z GTFS-RT ZTM (co 20 s), „zbliża się do: …”, numer pojazdu, odległość pojazdu od Twojego
   przystanku z GPS; kurs, który już minął przystanek, znika – chyba że GPS pokazuje, że pojazd wciąż przy nim stoi.
 - **Offline**: cały rozkład miasta (~0,2 MB po kompresji) jest zapisywany w telefonie; lista adresów dochodzi przy
-  pierwszym wyszukiwaniu i potem też działa bez internetu. Mapa bez internetu też się otwiera i pokazuje pinezki,
-  ale podkładu może brakować (aplikacja nie zapisuje kafelków OpenStreetMap).
+  pierwszym wyszukiwaniu i potem też działa bez internetu (dopóki nowa się nie pobierze –
+  w starszej wersji). Mapa bez internetu też się otwiera i pokazuje pinezki, ale podkładu może brakować
+  (aplikacja nie zapisuje kafelków OpenStreetMap).
 
 ## Skąd dane
 
@@ -114,6 +119,7 @@ aplikacja pokaże baner „rozkład nieaktualny”; wtedy Actions → Run workfl
 | `app/search-ui.js` | pole wyszukiwania: żetony „Ostatnio” i lista podpowiedzi |
 | `app/addr.js` | odczyt pliku adresów, wyszukiwanie ulic i numerów, najbliższy adres |
 | `app/pins.js` | pinezki: kolory i operacje na miejscach, sekcjach i historii |
+| `app/gps.js` | położenie z przeglądarki: odczyt ciągły i jednorazowy |
 | `app/map-view.js` | zakładka „Mapa”: pinezki, położenie GPS, okienka z trasami |
 | `app/config.js` | adres pośrednika danych na żywo (w CI nadpisywany zmienną `RT_URL`) |
 | `app/app.js`, `style.css`, `index.html` | interfejs (PWA, bez frameworków) |

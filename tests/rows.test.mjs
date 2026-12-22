@@ -27,6 +27,10 @@ test('rozwinięcie kursu: odmiana „N przystanków przed Tobą”', () => {
 // Teksty zgody są częścią obietnicy prywatności: muszą mówić to samo co app/prywatnosc.html.
 const FIND_STOPS = 'żeby znaleźć przystanki w pobliżu i policzyć czas dojścia.';
 const OSM_SEES = 'Dokładna pozycja zostaje w telefonie. Serwer OpenStreetMap widzi Twój adres IP i to, jaki fragment mapy się wczytuje.';
+test('karta zgody: przycisk mówi, której zgody dotyczy – sekcje i mapa mają osobne', () => {
+  assert.match(consentHtml(SECTION_CONSENT), /data-act="gps-allow" data-ok="gpsOk"/);
+  for (const c of [LOCATE_CONSENT, ROUTES_CONSENT]) assert.match(consentHtml(c), /data-act="gps-allow" data-ok="mapGpsOk"/);
+});
 test('karta zgody: sekcja – lokalizacja nie wychodzi z telefonu', () => {
   const t = text(consentHtml(SECTION_CONSENT));
   assert.ok(t.startsWith(`Ta sekcja używa Twojej lokalizacji, ${FIND_STOPS} Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje. `), t);

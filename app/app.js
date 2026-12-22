@@ -2,13 +2,14 @@
 import { Timetable, warsawYmd, fmtHM, decodeTripUpdates, decodeVehiclePositions, applyRt, dedupeTrips, markWorse, boardKeys,
   pruneTransfers, routeCmp, RT_MAX_ABS_DELAY, walkEstimate, addWalkRow } from './engine.js';
 import { esc, uid, fmtDist, postOf, isTram, badge, plural, mapParams, mapPointHash, PIN_COLORS } from './util.js';
-import { DEFAULT_SETTINGS, normalizeState } from './state.js';
-import { rowKey, rowHtml, walkRowHtml, consentHtml, SECTION_CONSENT } from './rows.js';
+import { DEFAULT_SETTINGS, normalizeState, allowGps, readImport } from './state.js';
+import { rowKey, rowHtml, walkRowHtml, consentHtml, widenNote, SECTION_CONSENT } from './rows.js';
 import { recordUse, forget } from './search.js';
 import { decodeAddr } from './addr.js';
 import { mountSearch } from './search-ui.js';
 import { addPlace, updatePlace, removePlace, removePlaceMsg, nextColor, swatchesHtml } from './pins.js';
-import { viewMap, osmLayer, destroyMap, bindSwatches } from './map-view.js';
+import { GPS, startGps, stopGps, getPositionOnce } from './gps.js';
+import { viewMap, loadLeaflet, osmLayer, destroyMap, bindSwatches } from './map-view.js';
 
 const CFG = window.ODJAZDY_CONFIG || {};
 const KEY = 'odjazdy.v1';
@@ -173,42 +174,6 @@ async function pollRt() {
 }
 
 // ======================================================================
-// Lokalizacja
-// ======================================================================
-const GPS = { pos: null, err: null, watch: null };
-function startGps() {
-  if (GPS.watch != null || !('geolocation' in navigator)) {
-    if (!('geolocation' in navigator)) GPS.err = 'Ta przeglądarka nie udostępnia lokalizacji';
-    return;
-  }
-  GPS.watch = navigator.geolocation.watchPosition(
-    (p) => { GPS.pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, at: Date.now() }; GPS.err = null; refreshLive(); },
-    (e) => {
-      GPS.err = e.code === 1 ? 'Brak zgody na lokalizację – zezwól w ustawieniach przeglądarki albo wybierz zapisane miejsce.' : 'Nie udało się ustalić lokalizacji.';
-      // przy chwilowym timeoucie zostawiamy świeżą pozycję (do 2 min), w innych przypadkach – nie
-      if (e.code !== 3 || Date.now() - (GPS.pos?.at || 0) > 120000) GPS.pos = null;
-      refreshLive();
-    },
-    { enableHighAccuracy: true, maximumAge: 15000, timeout: 25000 },
-  );
-}
-// Po zatrzymaniu nie ufamy starej pozycji – po powrocie użytkownik może być gdzie indziej.
-function stopGps() {
-  if (GPS.watch != null) { navigator.geolocation.clearWatch(GPS.watch); GPS.watch = null; }
-  GPS.pos = null; GPS.err = null;
-}
-function getPositionOnce() {
-  return new Promise((resolve, reject) => {
-    if (!('geolocation' in navigator)) return reject(new Error('Brak lokalizacji w tej przeglądarce'));
-    navigator.geolocation.getCurrentPosition(
-      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
-      (e) => reject(new Error(e.code === 1 ? 'Brak zgody na lokalizację' : 'Nie udało się ustalić lokalizacji')),
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 },
-    );
-  });
-}
-
-// ======================================================================
 // Punkty początkowe/końcowe i zapytania
 // ======================================================================
 const placeById = (id) => S.places.find((p) => p.id === id);
@@ -219,8 +184,10 @@ function epLabel(ep) {
   if (ep.type === 'point') return ep.label;
   return ep.name;
 }
-// -> { stops:[{i,dist,walk}], lat, lon } | { pending } | { error }
-function areaFor(ep, radius) {
+// -> { stops:[{i,dist,walk}], lat, lon, none, wider } | { consent } | { pending } | { error }
+// none: dlaczego lista przystanków jest pusta (położenie jest znane, więc „Pieszo” i tak się policzy)
+// wider: większy promień, gdy w zadanym nic nie było (tylko przy widen – tam, gdzie nie ma suwaka promienia)
+function areaFor(ep, radius, { gpsKey = 'gpsOk', widen = false } = {}) {
   if (ep.type === 'stop') {
     const g = TT.groupByName.get(ep.name);
     if (!g) return { error: `Nie ma już przystanku „${ep.name}” w rozkładzie.` };
@@ -228,8 +195,8 @@ function areaFor(ep, radius) {
   }
   let pt;
   if (ep.type === 'gps') {
-    if (!S.settings.gpsOk) return { consent: true }; // najpierw wyjaśnienie, potem systemowe pytanie
-    startGps();
+    if (!S.settings[gpsKey]) return { consent: true }; // najpierw wyjaśnienie, potem systemowe pytanie
+    startGps(refreshLive);
     if (!GPS.pos) return GPS.err ? { error: GPS.err } : { pending: 'Ustalam Twoją lokalizację…' };
     pt = GPS.pos;
   } else if (ep.type === 'point') {
@@ -238,9 +205,19 @@ function areaFor(ep, radius) {
     pt = placeById(ep.id);
     if (!pt) return { error: 'To miejsce zostało usunięte – popraw sekcję.' };
   }
-  const near = TT.nearStops(pt.lat, pt.lon, radius).map((s) => ({ ...s, walk: walkSecFor(s.dist) }));
-  if (!near.length) return { error: `Brak przystanków w promieniu ${fmtDist(radius)} od: ${epLabel(ep)}. Zwiększ promień.` };
-  return { stops: near, lat: pt.lat, lon: pt.lon, acc: pt.acc };
+  const near = widen ? TT.nearStopsWiden(pt.lat, pt.lon, radius) : { stops: TT.nearStops(pt.lat, pt.lon, radius), radius };
+  const none = near.stops.length ? '' : `Brak przystanków w promieniu ${fmtDist(near.radius)} od: ${epLabel(ep)}.${widen ? '' : ' Zwiększ promień.'}`;
+  return {
+    stops: near.stops.map((s) => ({ ...s, walk: walkSecFor(s.dist) })),
+    lat: pt.lat, lon: pt.lon, acc: pt.acc, none, wider: near.radius > radius ? near.radius : 0,
+  };
+}
+// filtr słupków (tablica przystanku) MUSI działać przed zwijaniem wierszy, inaczej
+// kurs zatrzymujący się na dwóch słupkach zespołu „przeskakuje” na niewybrany słupek
+function withPosts(A, posts) {
+  if (!posts?.size) return A;
+  const stops = A.stops.filter((s) => posts.has(TT.stops[s.i].id));
+  return { ...A, stops, none: stops.length ? '' : 'Wybrane słupki nie występują w aktualnym rozkładzie.' };
 }
 
 // Przesiadki liczone na rozkładzie (bez danych na żywo) z pamięcią na 5 minut – na telefonie to
@@ -269,18 +246,27 @@ const ROW_SORT = {
   arr: (a, b) => a.door - b.door || a.pDep - b.pDep,
   dep: (a, b) => walkFirst(a, b) || a.pDep - b.pDep || (a.door ?? 0) - (b.door ?? 0),
 };
+// dane na żywo i godziny wyjścia/dotarcia w wierszu kursu (wiersz jest świeży, więc uzupełniamy go w miejscu)
+function applyLive(r, live, now) {
+  if (r.leg2) {
+    const l1 = applyRt(TT, { k: r.k, p: r.p, pos: r.pos, D: r.D, base: r.base, dep: r.dep, arr: r.xfer.arr }, live, now);
+    const l2 = applyRt(TT, r.leg2, live, now);
+    Object.assign(r, { live: l1.live, delay: l1.delay, gone: l1.gone || l2.gone, near: l1.near, vpDist: l1.vpDist, atStop: l1.atStop, pDep: l1.pDep, pArr: l2.pArr });
+    r.xfer.pArr = l1.pArr;
+    r.xfer.risky = r.xfer.pArr + (r.xfer.walk + 60) * 1000 > l2.pDep;
+  } else applyRt(TT, r, live, now);
+  r.leave = r.pDep - r.walk * 1000;
+  r.door = r.pArr != null ? r.pArr + (r.arrWalk || 0) * 1000 : null;
+}
 function runQuery(q, now, windowMin) {
   if (!TT) return { error: DATA_ERR || 'Brak danych rozkładu' };
-  const A = areaFor(q.from, q.rFrom);
-  if (!A.stops) return A;
-  // filtr słupków (tablica przystanku) MUSI działać przed zwijaniem wierszy, inaczej
-  // kurs zatrzymujący się na dwóch słupkach zespołu „przeskakuje” na niewybrany słupek
-  if (q.posts && q.posts.size) {
-    A.stops = A.stops.filter((s) => q.posts.has(TT.stops[s.i].id));
-    if (!A.stops.length) return { error: 'Wybrane słupki nie występują w aktualnym rozkładzie.' };
-  }
-  const B = q.to ? areaFor(q.to, q.rTo) : null;
+  const start = areaFor(q.from, q.rFrom, q);
+  if (!start.stops) return start;
+  const A = withPosts(start, q.posts);
+  const B = q.to ? areaFor(q.to, q.rTo, q) : null;
   if (B && !B.stops) return B;
+  const none = A.none || B?.none || '';
+  if (none && !B) return { error: none }; // z celem zostaje jeszcze „Pieszo”
   const live = rtFresh() ? RT.data : null;
   // okno wstecz: kurs spóźniony o X min miał rozkładowy odjazd X min temu
   const back = live ? Math.max(25, Math.ceil((live.maxDelay || 0) / 60) + 2) : 1;
@@ -299,17 +285,7 @@ function runQuery(q, now, windowMin) {
     if (route2) lines.set(route2.short, route2);
     return !hidden.has(route.short) && !(route2 && hidden.has(route2.short));
   });
-  for (const r of rows) {
-    if (r.leg2) {
-      const l1 = applyRt(TT, { k: r.k, p: r.p, pos: r.pos, D: r.D, base: r.base, dep: r.dep, arr: r.xfer.arr }, live, now);
-      const l2 = applyRt(TT, r.leg2, live, now);
-      Object.assign(r, { live: l1.live, delay: l1.delay, gone: l1.gone || l2.gone, near: l1.near, vpDist: l1.vpDist, atStop: l1.atStop, pDep: l1.pDep, pArr: l2.pArr });
-      r.xfer.pArr = l1.pArr;
-      r.xfer.risky = r.xfer.pArr + (r.xfer.walk + 60) * 1000 > l2.pDep;
-    } else applyRt(TT, r, live, now);
-    r.leave = r.pDep - r.walk * 1000;
-    r.door = r.pArr != null ? r.pArr + (r.arrWalk || 0) * 1000 : null;
-  }
+  for (const r of rows) applyLive(r, live, now);
   rows = rows.filter((r) => !r.gone && r.pDep >= now - 20000 && r.dep <= toMs);
   if (B) {
     rows = dedupeTrips(rows, now, (r) => `${r.leg2 ? 'x|' : ''}${r.k}|${r.D}`);
@@ -325,7 +301,8 @@ function runQuery(q, now, windowMin) {
   }
   if (B) markWorse(rows, now);
   rows.sort(ROW_SORT[q.to && q.sort === 'arr' ? 'arr' : 'dep']);
-  return { rows, A, B, live: !!live, toMs, lines: [...lines.values()].sort(routeCmp) };
+  const note = none ? '' : widenNote(q.rTo, Math.max(A.wider || 0, B?.wider || 0));
+  return { rows, A, B, none, note, live: !!live, toMs, lines: [...lines.values()].sort(routeCmp) };
 }
 
 // ======================================================================
@@ -421,6 +398,8 @@ function needsData() {
 }
 
 // ---------- Strona główna: sekcje ----------
+// widoki poza mapą trzymają GPS włączony tylko przy zgodzie sekcji – odczyt włączony na mapie (jej zgoda jest osobna) się kończy
+const sectionGps = (used) => used && S.settings.gpsOk;
 // kropka w kolorze miejsca (klasy .c-<kolor> w style.css); przy sekcji – tylko gdy celem jest miejsce
 const colorDot = (place) => (place ? `<span class="cdot c-${esc(place.color)}" aria-hidden="true"></span>` : '');
 const sectionDot = (sec) => (sec.to?.type === 'place' ? colorDot(placeById(sec.to.id)) : '');
@@ -437,14 +416,15 @@ function resultsHtml(res, now, { limit = Infinity, compact = false, consent = SE
   if (S.settings.hideWorse) rows = rows.filter((r) => !(r.worse && !r.best));
   if (compact) rows = rows.filter((r) => !(r.walk && r.leave < now - 90000));
   const winMin = Math.round((res.toMs - now) / 60000);
-  if (!rows.length) return `<div class="empty"><p>Brak bezpośrednich kursów w najbliższych ${winMin} min.</p></div>`;
+  const note = res.note ? `<p class="hint rows-note">${esc(res.note)}</p>` : '';
+  if (!rows.length) return `${note}<div class="empty"><p>${esc(res.none || `Brak bezpośrednich kursów w najbliższych ${winMin} min.`)}</p></div>`;
   const open = (r) => !compact && expanded.has(rowKey(r));
   const { speed, detour } = S.settings;
   const html = rows.slice(0, limit).map((r) => (r.walkOnly
     ? walkRowHtml(r, now, { open: open(r), speed, detour })
     : rowHtml(r, now, { tt: TT, rt: RT.data, open: open(r), compact }))).join('');
   const onlyWalk = !rows.some((r) => !r.walkOnly);
-  return `<ul class="rows">${html}</ul>${onlyWalk ? `<p class="hint">Brak kursów w najbliższych ${winMin} min.</p>` : ''}`;
+  return `${note}<ul class="rows">${html}</ul>${onlyWalk ? `<p class="hint">${esc(res.none || `Brak kursów w najbliższych ${winMin} min.`)}</p>` : ''}`;
 }
 const ridesCount = (rows) => rows.filter((r) => !r.walkOnly).length;
 function viewHome() {
@@ -477,7 +457,7 @@ function viewHome() {
     html += '<div class="btns"><button class="btn" data-act="section-new">+ Nowa sekcja</button><button class="btn" data-act="place-new">+ Miejsce</button></div>';
   }
   html += footHtml();
-  return { html, gps: needGps };
+  return { html, gps: sectionGps(needGps) };
 }
 const ADDR_CREDIT = 'Adresy: Państwowy Rejestr Granic – GUGiK'; // wymagane przez regulamin geoportalu
 // Warunki ZTM: źródło danych, data ostatniej aktualizacji, informacja o przetworzeniu.
@@ -547,14 +527,14 @@ function viewSection(id) {
     })}
     <button class="btn block" data-act="more" data-id="${esc(sec.id)}">Pokaż kolejną godzinę</button>
     ${footHtml()}`;
-  return { html, title: esc(sec.name), back: '#/', gps: sec.from.type === 'gps' };
+  return { html, title: esc(sec.name), back: '#/', gps: sectionGps(sec.from.type === 'gps') };
 }
 
 // ---------- Mapa (map-view.js): narzędzia aplikacji, z których korzysta widok ----------
 const mapCtx = {
-  getS: () => S, setS: (next) => { S = next; save(); }, TT: () => TT, GPS, startGps, POZNAN,
-  runQuery, resultsHtml, live, onRefresh, refreshLive, epOptions, parseEp, epOf: (s) => epOf(s), pickTarget,
-  placeSheet, openSheet, closeSheet, loadLeaflet, ensureAddr, getAddr: () => ADDR, mountSearch, searchOpts, toast, uid,
+  getS: () => S, setS: (next) => { S = next; save(); }, TT: () => TT, GPS, startGps: () => startGps(refreshLive), POZNAN,
+  runQuery, resultsHtml, dataBanner, live, onRefresh, refreshLive, epOptions, parseEp, epOf: (s) => epOf(s), pickTarget,
+  placeSheet, openSheet, closeSheet, ensureAddr, getAddr: () => ADDR, mountSearch, searchOpts, toast, uid,
 };
 
 // ---------- W pobliżu ----------
@@ -576,14 +556,14 @@ function viewNearby() {
     </div>
     ${live('nearby-info', () => {
       const A = areaFor(q.from, q.rFrom);
-      if (!A.stops) return '';
+      if (!A.stops?.length) return '';
       const names = [...new Set(A.stops.map((s) => TT.stops[s.i].name))];
       return `<div class="hint" style="margin:-4px 2px 12px">${fmtPosts(A.stops.length)}: ${esc(names.join(', '))}${A.acc ? ` · dokładność GPS ±${Math.round(A.acc)} m` : ''}</div>`;
     })}
     <div class="card">${live('nearby', () => { const now = Date.now(); return resultsHtml(runQuery(q, now, Math.min(S.settings.window, 60)), now); })}</div>
     <button class="btn block" data-act="nearby-save">Zapisz jako sekcję</button>
     ${footHtml()}`;
-  return { html, title: 'W pobliżu', gps: q.from.type === 'gps' };
+  return { html, title: 'W pobliżu', gps: sectionGps(q.from.type === 'gps') };
 }
 
 // ---------- Szukaj: historia, pinezki, przystanki i adresy (search-ui.js) ----------
@@ -614,7 +594,7 @@ function pickFromSearch(s) {
 }
 function viewStops() {
   const nd = needsData(); if (nd) return nd;
-  const html = `<label class="field"><input type="search" id="stop-q" placeholder="${SEARCH_PH}" aria-label="Szukaj" autocomplete="off" enterkeyhint="search"></label>
+  const html = `<label class="field"><input type="search" id="stop-q" placeholder="${SEARCH_PH}" aria-label="Szukaj" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
     <div class="sg" id="stop-res" hidden></div>
     ${liveHistory().length ? '' : '<p class="hint">Wpisz nazwę – wielkość liter i polskie znaki nie mają znaczenia.</p>'}`;
   return {
@@ -641,12 +621,12 @@ function viewStop(name) {
   }).sort((a, b) => a.post.localeCompare(b.post, 'pl', { numeric: true }));
   const q = () => ({
     from: { type: 'stop', name }, to: stopUi.to,
-    rFrom: 0, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep', posts: stopUi.posts,
+    rFrom: 0, rTo: S.settings.radius, widen: true, tram: true, bus: true, hidden: [], sort: 'dep', posts: stopUi.posts,
   });
   const html = `${dataBanner()}
     <div class="chips scroll" aria-label="Słupki – stuknij, aby filtrować">${posts.map((p) => `<button class="chip" data-act="stop-post" data-id="${esc(p.id)}" aria-pressed="${!stopUi.posts.size || stopUi.posts.has(p.id)}"><b>${esc(p.post)}</b> <span class="hint">${esc(p.hs.join(', ') || '—')}</span></button>`).join('')}</div>
     <label class="field"><span>Dokąd? (opcjonalnie – pokaże tylko kursy, które tam dojadą)</span>
-      <input type="search" id="stop-to" placeholder="${SEARCH_PH}" value="${esc(stopUi.to ? epLabel(stopUi.to) : '')}" autocomplete="off" enterkeyhint="search"></label>
+      <input type="search" id="stop-to" placeholder="${SEARCH_PH}" value="${esc(stopUi.to ? epLabel(stopUi.to) : '')}" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
     <div class="sg" id="stop-to-res" hidden></div>
     <div class="card">${live('stop-board', () => {
       const now = Date.now();
@@ -695,7 +675,7 @@ function viewSettings() {
       </select></label>
       <label class="field"><span>Kręte ulice: droga piesza = linia prosta × <b data-out="detour">${st.detour.toFixed(2).replace('.', ',')}</b></span>
         <input type="range" min="1" max="1.8" step="0.05" value="${st.detour}" data-set="detour"></label>
-      <label class="field"><span>Domyślny promień nowych sekcji: <b data-out="radius">${fmtDist(st.radius)}</b></span>
+      <label class="field"><span>Domyślny promień (nowe sekcje, mapa, „Dokąd?”): <b data-out="radius">${fmtDist(st.radius)}</b></span>
         <input type="range" min="100" max="1000" step="50" value="${st.radius}" data-set="radius"></label>
       <label class="field"><span>Pokazuj kursy na najbliższe: <b data-out="window">${st.window} min</b></span>
         <input type="range" min="30" max="240" step="15" value="${st.window}" data-set="window"></label>
@@ -730,7 +710,8 @@ function viewSettings() {
     <h3 class="sec">Informacje</h3>
     <ul class="list"><li class="tap" data-act="go" data-to="#/about"><div class="grow"><div class="name">O aplikacji i źródło danych</div></div><span>›</span></li>
       <li class="tap" data-act="go" data-to="prywatnosc.html"><div class="grow"><div class="name">Prywatność</div></div><span>›</span></li>
-      <li><label class="check" style="padding:0"><input type="checkbox" data-set="gpsOk" ${st.gpsOk ? 'checked' : ''}> Zgoda na użycie lokalizacji w sekcjach „Moja lokalizacja”</label></li></ul>
+      <li><label class="check" style="padding:0"><input type="checkbox" data-set="gpsOk" ${st.gpsOk ? 'checked' : ''}> Zgoda na użycie lokalizacji w sekcjach „Moja lokalizacja”</label></li>
+      <li><label class="check" style="padding:0"><input type="checkbox" data-set="mapGpsOk" ${st.mapGpsOk ? 'checked' : ''}> Używaj lokalizacji na „Mapie” (serwer OpenStreetMap widzi wtedy Twój adres IP i okolicę)</label></li></ul>
 
     <h3 class="sec">Historia wyszukiwania</h3>
     <div class="card" style="padding:14px"><div class="hint">${S.history.length} ${plural(S.history.length, 'pozycja', 'pozycje', 'pozycji')}</div>
@@ -762,25 +743,6 @@ function closeSheet() {
   document.body.style.overflow = '';
 }
 
-// --- Leaflet (wczytywany dopiero przy pierwszym otwarciu mapy) ---
-let leafletP = null;
-function loadLeaflet() {
-  if (window.L) return Promise.resolve(window.L);
-  if (!leafletP) {
-    leafletP = new Promise((resolve, reject) => {
-      const css = document.createElement('link');
-      css.rel = 'stylesheet'; css.href = 'vendor/leaflet/leaflet.css';
-      document.head.appendChild(css);
-      const s = document.createElement('script');
-      s.src = 'vendor/leaflet/leaflet.js';
-      s.onload = () => resolve(window.L);
-      s.onerror = () => { leafletP = null; reject(new Error('Nie udało się wczytać mapy')); };
-      document.head.appendChild(s);
-    });
-  }
-  return leafletP;
-}
-
 const noStopPosMsg = () => (TT ? 'Nie ma już tego przystanku w rozkładzie'
   : DATA_ERR ? 'Nie udało się wczytać rozkładu – sprawdź połączenie' : 'Rozkład jeszcze się wczytuje – spróbuj za chwilę');
 const pinHex = (color) => PIN_COLORS.find(([k]) => k === color)[1];
@@ -789,12 +751,13 @@ function placeSheet(id, preset = {}) {
   const st = { name: p?.name || preset.name || '', lat: p?.lat ?? preset.lat ?? null, lon: p?.lon ?? preset.lon ?? null, color: p?.color || nextColor(S.places) };
   const r = S.settings.radius;
   openSheet(`<h2>${p ? 'Edytuj miejsce' : 'Nowe miejsce'}</h2>
-    <label class="field"><span>Nazwa</span><input type="text" id="pl-name" maxlength="60" value="${esc(st.name)}" placeholder="np. Praca, UEP, Dom"></label>
+    <label class="field"><span>Nazwa</span><input type="text" id="pl-name" maxlength="60" value="${esc(st.name)}" placeholder="np. Praca, UEP, Dom" spellcheck="false"></label>
     <div class="field"><span id="pl-color-l">Kolor</span>${swatchesHtml(st.color, 'pl-color-l')}</div>
-    <div class="btns" style="margin-bottom:10px">
-      <button class="btn" id="pl-gps">📍 Moja lokalizacja</button>
+    <div class="btns">
+      <button class="btn" id="pl-gps" aria-describedby="pl-gps-hint">📍 Moja lokalizacja</button>
       <button class="btn" id="pl-stop">🔎 Szukaj</button>
     </div>
+    <p class="hint" id="pl-gps-hint" style="margin:6px 0 10px">Mapa pokaże Twoją okolicę – serwer OpenStreetMap zobaczy ten fragment i Twój adres IP.</p>
     <div class="map" id="pl-map" aria-label="Mapa – stuknij, aby ustawić punkt"></div>
     <div class="hint" id="pl-info">Stuknij mapę, aby wskazać dokładne miejsce.</div>
     ${!p ? `<label class="check"><input type="checkbox" id="pl-mksec" checked> Utwórz też sekcję z mojej lokalizacji do tego miejsca</label>` : ''}
@@ -847,8 +810,7 @@ function placeSheet(id, preset = {}) {
       const btn = ev.currentTarget; // po await currentTarget jest już null
       btn.disabled = true;
       try {
-        const pos = await getPositionOnce();
-        S = { ...S, settings: { ...S.settings, gpsOk: true } }; save();
+        const pos = await getPositionOnce(); // jednorazowo – bez zapisywania zgody dla sekcji ani mapy
         if (!root.isConnected) return; // arkusz zamknięty w trakcie ustalania pozycji
         st.lat = pos.lat; st.lon = pos.lon; update(); center(17);
         if (pos.acc > 100) toast(`Dokładność tylko ±${Math.round(pos.acc)} m – popraw punkt na mapie`);
@@ -890,7 +852,7 @@ function pickTarget(onPick, parentRoot, { title = 'Szukaj' } = {}) {
   wrap.className = 'sheet-bg';
   wrap.style.zIndex = 55;
   wrap.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><h2>${esc(title)}</h2>
-    <input type="search" id="pt-q" placeholder="${SEARCH_PH}" aria-label="${esc(title)}" autocomplete="off" enterkeyhint="search">
+    <input type="search" id="pt-q" placeholder="${SEARCH_PH}" aria-label="${esc(title)}" autocomplete="off" spellcheck="false" enterkeyhint="search">
     <div class="sg pt-res" id="pt-res" hidden></div><button class="btn block" id="pt-x" style="margin-top:12px">Anuluj</button></div>`;
   (parentRoot?.closest('#sheet-root') || document.body).appendChild(wrap);
   const close = () => { search.destroy(); wrap.remove(); };
@@ -928,7 +890,7 @@ function sectionSheet(id, preset = {}) {
     rFrom: preset.rFrom || S.settings.radius, rTo: S.settings.radius, tram: true, bus: true, hidden: [], sort: 'dep',
   };
   const body = () => `<h2>${sec ? 'Edytuj sekcję' : 'Nowa sekcja'}</h2>
-    <label class="field"><span>Nazwa</span><input type="text" id="se-name" maxlength="60" value="${esc(d.name)}" placeholder="np. Do pracy"></label>
+    <label class="field"><span>Nazwa</span><input type="text" id="se-name" maxlength="60" value="${esc(d.name)}" placeholder="np. Do pracy" spellcheck="false"></label>
     <label class="field"><span>Skąd</span><select id="se-from">${epOptions(d.from)}</select></label>
     ${d.from.type !== 'stop' ? `<label class="field"><span>Przystanki w promieniu <b data-out="rf">${fmtDist(d.rFrom)}</b> od startu</span>
       <input type="range" id="se-rf" min="100" max="1000" step="50" value="${d.rFrom}"></label>` : ''}
@@ -1002,7 +964,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   // wystarczy odświeżyć fragmenty: zapytanie od lokalizacji samo włącza GPS, a mapa pod okienkiem zostaje na miejscu
-  if (act === 'gps-allow') { S = { ...S, settings: { ...S.settings, gpsOk: true } }; save(); refreshLive(); return; }
+  if (act === 'gps-allow') { S = allowGps(S, el.dataset.ok); save(); refreshLive(); return; }
   if (act === 'go') { const to = el.dataset.to || '#/'; if (to.startsWith('#')) location.hash = to; else location.href = to; return; }
   if (act === 'place-new') return placeSheet(null);
   if (act === 'place-edit') return placeSheet(el.dataset.id);
@@ -1067,9 +1029,7 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.id === 'import-file' && el.files?.[0]) {
     try {
-      const text = await el.files[0].text();
-      if (text.length > 1_000_000) throw new Error('Plik jest za duży');
-      const data = normalizeState(JSON.parse(text));
+      const data = await readImport(el.files[0], S);
       const nPlaces = data.places.length, nSections = data.sections.length;
       if (!confirm(`Zastąpić obecne ustawienia? (${nPlaces} ${plural(nPlaces, 'miejsce', 'miejsca', 'miejsc')}, ${nSections} ${plural(nSections, 'sekcja', 'sekcje', 'sekcji')})`)) return;
       S = data; save(); applyTheme(); render(); toast('Zaimportowano');

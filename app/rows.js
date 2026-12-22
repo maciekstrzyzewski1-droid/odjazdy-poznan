@@ -10,25 +10,39 @@ export const rowKey = (r) => (r.walkOnly ? 'walk' : `${r.k}|${r.D}|${r.pos}${r.l
 // Te zdania muszą mówić to samo co prywatnosc.html.
 const FIND_STOPS = 'żeby znaleźć przystanki w pobliżu i policzyć czas dojścia';
 const MAP_PRIVACY = 'Dokładna pozycja zostaje w telefonie. Serwer OpenStreetMap widzi Twój adres IP i to, jaki fragment mapy się wczytuje.';
-/** @typedef {{who: string, purpose: string, privacy: string, hint: string}} Consent kto pyta, po co, co z danymi, co zamiast zgody */
+/** @typedef {{key: 'gpsOk'|'mapGpsOk', who: string, purpose: string, privacy: string, hint: string}} Consent która zgoda, kto pyta, po co, co z danymi, co zamiast zgody */
 /** @type {Consent} */
 export const SECTION_CONSENT = {
-  who: 'Ta sekcja', purpose: FIND_STOPS, privacy: 'Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje.',
+  key: 'gpsOk', who: 'Ta sekcja', purpose: FIND_STOPS, privacy: 'Lokalizacja zostaje w telefonie – aplikacja nigdzie jej nie wysyła ani nie zapisuje.',
   hint: 'Wolisz bez lokalizacji? Edytuj sekcję i wybierz zapisane miejsce albo przystanek.',
 };
 /** @type {Consent} trasy w okienku pinezki */
 export const ROUTES_CONSENT = {
-  who: 'Mapa', purpose: FIND_STOPS, privacy: MAP_PRIVACY,
+  key: 'mapGpsOk', who: 'Mapa', purpose: FIND_STOPS, privacy: MAP_PRIVACY,
   hint: 'Wolisz bez lokalizacji? W polu „Skąd” wybierz zapisane miejsce albo przystanek.',
 };
 /** @type {Consent} przycisk „◎” na mapie */
 export const LOCATE_CONSENT = {
-  who: 'Mapa', purpose: 'żeby pokazać, gdzie jesteś', privacy: MAP_PRIVACY, hint: 'Mapa i pinezki działają też bez lokalizacji.',
+  key: 'mapGpsOk', who: 'Mapa', purpose: 'żeby pokazać, gdzie jesteś', privacy: MAP_PRIVACY, hint: 'Mapa i pinezki działają też bez lokalizacji.',
 };
-export const consentHtml = ({ who, purpose, privacy, hint }) => `<div class="empty"><p><b>${who} używa Twojej lokalizacji</b>, ${purpose}. ${privacy}</p>
-      <div class="btns"><button class="btn primary" data-act="gps-allow">Użyj lokalizacji</button>
+/**
+ * Karta zgody na lokalizację; przycisk niesie w data-ok nazwę zgody, którą zapisze (osobna dla sekcji i dla mapy).
+ * @param {Consent} consent jeden ze stałych tekstów powyżej (bez danych użytkownika, więc bez esc)
+ * @returns {string} HTML
+ */
+export const consentHtml = ({ key, who, purpose, privacy, hint }) => `<div class="empty"><p><b>${who} używa Twojej lokalizacji</b>, ${purpose}. ${privacy}</p>
+      <div class="btns"><button class="btn primary" data-act="gps-allow" data-ok="${key}">Użyj lokalizacji</button>
       <a class="btn" href="prywatnosc.html">Prywatność</a></div>
       <p class="hint" style="margin-top:10px">${hint}</p></div>`;
+
+/**
+ * Zdanie nad wynikami, gdy w promieniu z ustawień nie było przystanku i szukaliśmy dalej.
+ * @param {number} radius promień z ustawień (m)
+ * @param {number} used promień, w którym naprawdę szukaliśmy (m)
+ * @returns {string} zwykły tekst; pusty, gdy nie trzeba było poszerzać
+ */
+export const widenNote = (radius, used) => (used > radius
+  ? `Najbliższy przystanek jest dalej niż ${fmtDist(radius)} – szukamy do ${fmtDist(used)}.` : '');
 
 // ---------- wiersz „Pieszo” (r z addWalkRow: dist, sec, door) ----------
 const WALK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
