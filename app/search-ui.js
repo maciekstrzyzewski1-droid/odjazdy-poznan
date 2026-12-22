@@ -63,7 +63,9 @@ export function mountSearch(input, list, opts) {
     opts.onPick(s);
   }
 
-  on(input, 'focus', () => { refresh(); opts.ensureAddr().then(refresh); });
+  // Adresy mogą doczytać się już po wyborze: wtedy lista jest ukryta (albo pole bez fokusu) i nie otwieramy jej ponownie.
+  const refreshLate = () => { if (document.activeElement === input && !list.hidden) refresh(); };
+  on(input, 'focus', () => { refresh(); opts.ensureAddr().then(refreshLate); });
   on(input, 'input', refresh);
   on(input, 'keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || !input.value.trim()) return;

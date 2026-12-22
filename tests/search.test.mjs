@@ -118,3 +118,12 @@ test('kolejność: historia → pinezki → przystanki → adresy', () => {
     ['addr', 'Polna|5', true], ['place', 'p1', false], ['stop', 'Polanka', false],
     ['street', 'Polna', false], ['street', 'Półwiejska', false]]);
 });
+test('historia: „ul.”/„os.” na początku i „Poznań” na końcu pomijane, gdy z nimi nic nie pasuje', () => {
+  const history = recordUse(recordUse([], pw, now), { k: 'stop', id: 'Os. Lecha', label: 'Os. Lecha' }, now);
+  const ids = (q) => suggest(q, { ...none, history }).map((s) => s.id);
+  assert.deepEqual(ids('ul. półwiejska 42'), [pw.id]);
+  assert.deepEqual(ids('półwiejska 42, poznań'), [pw.id]);
+  assert.deepEqual(ids('os. lecha'), ['Os. Lecha']);
+  assert.deepEqual(ids('ul. nieznana'), []);
+  assert.deepEqual(ids('os'), ['Os. Lecha']); // samo „os” to początek słowa, a nie „wszystko”
+});

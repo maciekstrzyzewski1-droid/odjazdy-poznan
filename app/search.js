@@ -1,7 +1,7 @@
 // Wyszukiwanie z pamięcią: historia (często + niedawno) i scalanie podpowiedzi.
 // Czysta logika bez DOM; używana przez state.js i search-ui.js.
 import { normalize } from './engine.js';
-import { searchAddr } from './addr.js';
+import { searchAddr, firstFound } from './addr.js';
 
 export const HIST_HALF_LIFE_DAYS = 7;
 export const HIST_MAX_USES = 30;
@@ -116,7 +116,7 @@ function fromHistory(h, placeById) {
  * Historia: najwyżej 5 pozycji pasujących do słów zapytania, według frecency; pinezkę z historii, której już nie ma
  * w places, pomija, a nazwę i położenie bierze z bieżącej pinezki. Puste zapytanie daje tylko historię.
  * Historia i pinezki pasują po początkach słów (bez polskich znaków i wielkości liter); przystanki wybiera stopsFor,
- * adresy searchAddr.
+ * adresy searchAddr. Historia, tak jak adresy, próbuje jeszcze bez „ul.”/„os.”… i bez „Poznań”, gdy całe zapytanie nic nie daje.
  * @param {string} q tekst wpisany w pole
  * @param {object} ctx źródła podpowiedzi
  * @param {HistoryItem[]} ctx.history historia wyszukiwania
@@ -141,9 +141,8 @@ export function suggest(q, { history, places, stopsFor, addr, nowMs, limit = SUG
   };
 
   const histN = Math.min(HIST_IN_SUGGEST, limit);
-  const resolved = history
-    .map((h) => ({ h, s: fromHistory(h, placeById) }))
-    .filter((x) => x.s && (!words.length || wordsMatch(x.s.label, words)));
+  const known = history.map((h) => ({ h, s: fromHistory(h, placeById) })).filter((x) => x.s);
+  const resolved = words.length ? firstFound(words, (w) => known.filter((x) => wordsMatch(x.s.label, w))) : known;
   const order = new Map(topHistory(resolved.map((x) => x.h), nowMs, resolved.length).map((h, i) => [h, i]));
   resolved.sort((a, b) => order.get(a.h) - order.get(b.h));
   for (const x of resolved.slice(0, histN)) add(x.s);

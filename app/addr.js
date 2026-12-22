@@ -27,8 +27,45 @@ export function decodeAddr(file) {
   return { count: total, streets, norm, words: norm.map((n) => n.split(' ')), start, hn, lat, lon };
 }
 
-// Każde słowo zapytania jest początkiem innego słowa ulicy („23 lutego 2” to nie „23 Lutego” – „2” to już numer).
+// W PRG nazwy ulic są zwykle bez rodzaju („Lecha”, „Wolności”), a ludzie piszą „os. Lecha 12”, „pl. Wolności 5, Poznań”.
+const STREET_KINDS = new Set(['ul', 'ulica', 'os', 'osiedle', 'al', 'aleja', 'aleje', 'pl', 'plac']);
+const CITY = 'poznan';
+
+/**
+ * Kolejne wersje zapytania: całe, bez rodzaju ulicy na początku, bez „Poznań” na końcu, bez obu.
+ * @param {string[]} words słowa zapytania po normalize()
+ * @returns {string[][]} tylko niepuste i różne wersje, w kolejności prób
+ */
+export function queryVariants(words) {
+  const kind = STREET_KINDS.has(words[0]), city = words.at(-1) === CITY;
+  return [words, kind && words.slice(1), city && words.slice(0, -1), kind && city && words.slice(1, -1)].filter((w) => w && w.length);
+}
+
+/**
+ * Wynik pierwszej wersji zapytania, która coś znajduje („Aleje Karola Marcinkowskiego” ma „aleje” w nazwie, więc całe
+ * zapytanie jest zawsze pierwsze).
+ * @template T
+ * @param {string[]} words słowa zapytania po normalize()
+ * @param {(words: string[]) => T[]} find
+ * @returns {T[]} pusta tablica, gdy żadna wersja nic nie znajduje
+ */
+export function firstFound(words, find) {
+  for (const variant of queryVariants(words)) {
+    const found = find(variant);
+    if (found.length) return found;
+  }
+  return [];
+}
+
+// Wiersz ulicy: każde słowo zapytania jest początkiem któregoś słowa nazwy („28 czerwca 1956 r 1” to nadal „28 Czerwca 1956 r.”).
+const matchAnyWord = (qWords) => (street) => qWords.every((w) => street.some((sw) => sw.startsWith(w)));
+
+// Podział na ulicę i numer: każde słowo zapytania jest początkiem innego słowa ulicy („23 lutego 2” to nie „23 Lutego” – „2” to już numer).
 // Słowa zapytania od najdłuższego: krótsze ma do wyboru wszystko, co dłuższe („j ja” → Jędrzeja, Jana), więc nie trzeba się cofać.
+function matchOwnWord(qWords) {
+  const longestFirst = [...qWords].sort((a, b) => b.length - a.length);
+  return (street) => wordsMatch(street, longestFirst);
+}
 function wordsMatch(street, longestFirst) {
   if (longestFirst.length > street.length) return false;
   const used = new Set();
@@ -40,12 +77,11 @@ function wordsMatch(street, longestFirst) {
 }
 
 // indeksy ulic pasujących do słów; najpierw te, których nazwa zaczyna się od całego zapytania, potem kolejność alfabetyczna
-function matchStreets(index, qWords) {
+function matchStreets(index, qWords, matches) {
   const whole = qWords.join(' ');
-  const longestFirst = [...qWords].sort((a, b) => b.length - a.length);
   const first = [], rest = [];
   for (let i = 0; i < index.streets.length; i++) {
-    if (!wordsMatch(index.words[i], longestFirst)) continue;
+    if (!matches(index.words[i])) continue;
     (index.norm[i].startsWith(whole) ? first : rest).push(i);
   }
   return first.concat(rest);
@@ -75,7 +111,8 @@ const hnKey = (hn) => (SIMPLE_HN.test(hn) ? hn.toLowerCase() : joinLetters(norma
 function splitStreetNumber(index, qWords) {
   for (let k = qWords.length - 1; k >= 1; k--) {
     if (!startsWithDigit(qWords[k])) continue;
-    const streets = matchStreets(index, qWords.slice(0, k));
+    const words = qWords.slice(0, k);
+    const streets = matchStreets(index, words, matchOwnWord(words));
     if (streets.length) return { streets, num: joinLetters(qWords.slice(k).join(' ')) };
   }
   return null;
@@ -97,21 +134,24 @@ function addrHits(index, streets, num, limit) {
 
 /**
  * Szuka po początkach słów (bez polskich znaków i wielkości liter).
- * Wiersze ulic: każde słowo jest początkiem innego słowa nazwy ulicy; najpierw ulice, których nazwa zaczyna się od całego
+ * Wiersze ulic: każde słowo jest początkiem któregoś słowa nazwy ulicy; najpierw ulice, których nazwa zaczyna się od całego
  * zapytania, potem alfabetycznie. Wiersze adresów: zapytanie dzielone na ulicę i numer przy największym k, przy którym słowo k
- * zaczyna się cyfrą, a słowa przed nim pasują do ulicy; numer = słowa od k jako początek normalize(hn), więc „12/1” znajduje
+ * zaczyna się cyfrą, a słowa przed nim pasują do ulicy, każde do innego słowa nazwy; numer = słowa od k jako początek normalize(hn), więc „12/1” znajduje
  * „12/14”. Odstęp między cyfrą a literą się nie liczy („46 a” znajduje „46a”). Najpierw numery dokładne, potem początki;
  * dalej kolejność ulic jak wyżej i kolejność numerów.
  * Gdy są wiersze ulic, adresy dochodzą za nimi tylko wtedy, gdy ostatnie słowo zaczyna się cyfrą („dywizjonu 3”).
- * Sam numer bez słów ulicy nie daje adresów. Wynik ucięty do limit.
+ * Sam numer bez słów ulicy nie daje adresów. Gdy całe zapytanie nic nie znajduje, szuka bez „ul.”, „os.”, „al.”, „pl.” na
+ * początku i bez „Poznań” na końcu (queryVariants). Wynik ucięty do limit.
  * @param {object} index AddrIndex z decodeAddr
  * @param {string[]} qWords słowa zapytania po normalize()
  * @param {number} [limit=8]
  * @returns {({kind: 'street', name: string, lat: number, lon: number, n: number}|{kind: 'addr', name: string, hn: string, label: string, lat: number, lon: number})[]} AddrHit[]
  */
 export function searchAddr(index, qWords, limit = 8) {
-  if (!qWords.length) return [];
-  const streetRows = matchStreets(index, qWords).slice(0, limit).map((s) => streetHit(index, s));
+  return firstFound(qWords, (words) => searchWords(index, words, limit));
+}
+function searchWords(index, qWords, limit) {
+  const streetRows = matchStreets(index, qWords, matchAnyWord(qWords)).slice(0, limit).map((s) => streetHit(index, s));
   if (streetRows.length && !startsWithDigit(qWords[qWords.length - 1])) return streetRows;
   const split = splitStreetNumber(index, qWords);
   const addrRows = split ? addrHits(index, split.streets, split.num, limit) : [];

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { normalize } from '../app/engine.js';
 import { packAddr, validateAddr, countSkipped } from '../scripts/lib/addr-pack.mjs';
-import { decodeAddr, searchAddr, nearestAddr } from '../app/addr.js';
+import { decodeAddr, searchAddr, nearestAddr, queryVariants } from '../app/addr.js';
 import { prgUrl, parsePrgPage } from '../scripts/lib/prg.mjs';
 import { run, checkAddr, fetchAllPoints } from '../scripts/build-addr.mjs';
 const P = (street, hn, lat, lon) => ({ street, hn, lat, lon });
@@ -54,8 +54,8 @@ const q2 = (s, limit) => searchAddr(idx2, normalize(s).split(' ').filter(Boolean
 test('szukanie: najpierw ulice, których nazwa zaczyna się od zapytania, potem alfabetycznie', () => {
   assert.deepEqual(q2('marcin'), ['Marcinkowskiego', 'Aleja Marcina']);
 });
-test('szukanie: „3” z nazwy ulicy pasuje raz – drugie „3” to już numer', () => {
-  assert.deepEqual(q2('3 maja 3'), ['3 Maja 3', '3 Maja 30']);
+test('szukanie: „3 maja 3” – wiersz ulicy i numery (drugie „3” to numer)', () => {
+  assert.deepEqual(q2('3 maja 3'), ['3 Maja', '3 Maja 3', '3 Maja 30']);
   assert.deepEqual(q2('3 maja'), ['3 Maja']);
 });
 test('szukanie: numer dokładny przed numerami od niego się zaczynającymi, potem kolejność ulic i numerów', () => {
@@ -67,7 +67,7 @@ test('szukanie: numer z ukośnikiem znajduje się także po wpisaniu ukośnika',
 });
 test('szukanie: limit wyników', () => {
   assert.deepEqual(q2('pol 1', 2), ['Półwiejska 1', 'Polna 14']);
-  assert.deepEqual(q2('3 maja 3', 1), ['3 Maja 3']);
+  assert.deepEqual(q2('3 maja 3', 2), ['3 Maja', '3 Maja 3']);
   assert.deepEqual(q2('m', 1), ['Marcinkowskiego']);
 });
 test('szukanie: sam numer bez ulicy nic nie daje', () => {
@@ -93,19 +93,61 @@ test('szukanie: numer z literą wpisaną po spacji', () => {
 });
 test('szukanie: numer z ukośnikiem na ulicy z liczbą w nazwie', () => {
   assert.deepEqual(q3('23 lutego 2/4'), ['23 Lutego 2/4', '23 Lutego 2/4a']);
-  assert.deepEqual(q3('23 lutego 2'), ['23 Lutego 2', '23 Lutego 2/4', '23 Lutego 2/4a', '23 Lutego 24']);
+  assert.deepEqual(q3('23 lutego 2'), ['23 Lutego', '23 Lutego 2', '23 Lutego 2/4', '23 Lutego 2/4a', '23 Lutego 24']);
 });
-test('szukanie: jedno słowo ulicy odpowiada tylko jednemu słowu zapytania', () => {
+test('szukanie: przy podziale na ulicę i numer jedno słowo ulicy odpowiada tylko jednemu słowu zapytania', () => {
   assert.deepEqual(q3('dywizjonu 303'), ['Dywizjonu 303']);
-  assert.deepEqual(q3('dywizjonu 303 3'), ['Dywizjonu 303 3', 'Dywizjonu 303 30']);
-  assert.deepEqual(q3('j ja'), ['Jana i Jędrzeja Śniadeckich']); // „j” nie zabiera słowa, którego potrzebuje dłuższe „ja”
-  assert.deepEqual(q3('jan jan'), []);
+  assert.deepEqual(q3('dywizjonu 303 3'), ['Dywizjonu 303', 'Dywizjonu 303 3', 'Dywizjonu 303 30']);
+  assert.deepEqual(q3('j ja 1'), ['Jana i Jędrzeja Śniadeckich 1']); // „j” nie zabiera słowa, którego potrzebuje dłuższe „ja”
+  assert.deepEqual(q3('jan jan 1'), []);
+});
+
+// Czwarta fikstura: w PRG nazwy ulic są bez „ul.”, „os.”, „al.” i „pl.” („Lecha”, „Wolności”), ale bywa pełne „Aleje …”.
+const PTS4 = [P('Lecha', '12', 52.39, 16.97), P('Lecha', '1', 52.391, 16.97), P('Półwiejska', '42', 52.4002, 16.9268),
+  P('Niepodległości', '10', 52.41, 16.92), P('Wolności', '5', 52.408, 16.925), P('Aleje Karola Marcinkowskiego', '1', 52.407, 16.924),
+  P('Karola Marcinkowskiego', '1', 52.3, 16.8), P('28 Czerwca 1956 r.', '1', 52.39, 16.91), P('28 Czerwca 1956 r.', '100', 52.38, 16.91),
+  P('Poznańska', '7', 52.41, 16.9), P('Osinowa', '3', 52.42, 16.9)];
+const idx4 = decodeAddr(packAddr(PTS4, 'x'));
+const q4 = (s, limit) => searchAddr(idx4, normalize(s).split(' ').filter(Boolean), limit).map((h) => h.label || h.name);
+
+test('szukanie: „os.”, „ul.”, „al.”, „pl.” na początku i „Poznań” na końcu nie przeszkadzają', () => {
+  assert.deepEqual(q4('os. lecha 12'), ['Lecha 12']);
+  assert.deepEqual(q4('osiedle lecha 12'), ['Lecha 12']);
+  assert.deepEqual(q4('os lecha'), ['Lecha']);
+  assert.deepEqual(q4('ul. półwiejska 42'), ['Półwiejska 42']);
+  assert.deepEqual(q4('ulica półwiejska 42'), ['Półwiejska 42']);
+  assert.deepEqual(q4('al. niepodległości 10'), ['Niepodległości 10']);
+  assert.deepEqual(q4('aleja niepodległości 10'), ['Niepodległości 10']);
+  assert.deepEqual(q4('pl. wolności 5'), ['Wolności 5']);
+  assert.deepEqual(q4('plac wolności 5'), ['Wolności 5']);
+  assert.deepEqual(q4('półwiejska 42, poznań'), ['Półwiejska 42']);
+  assert.deepEqual(q4('półwiejska 42 poznan'), ['Półwiejska 42']);
+  assert.deepEqual(q4('ul. Półwiejska 42, Poznań'), ['Półwiejska 42']);
+});
+test('szukanie: bez słowa „aleje”/„poznań” dopiero wtedy, gdy pełne zapytanie nic nie znajduje', () => {
+  assert.deepEqual(q4('Aleje Karola Marcinkowskiego 1'), ['Aleje Karola Marcinkowskiego 1']);
+  assert.deepEqual(q4('al. karola marcinkowskiego 1'), ['Aleje Karola Marcinkowskiego 1']);
+  assert.deepEqual(q4('poznań'), ['Poznańska']);
+  assert.deepEqual(q4('ul. poznań'), ['Poznańska']); // w trakcie pisania „ul. Poznańska”
+  assert.deepEqual(q4('os'), ['Osinowa']);
+  assert.deepEqual(q4('ul. nieznana 5'), []);
+});
+test('queryVariants: kolejność prób, nigdy pusta lista słów', () => {
+  assert.deepEqual(queryVariants(['lecha', '12']), [['lecha', '12']]);
+  assert.deepEqual(queryVariants(['os', 'lecha', 'poznan']), [['os', 'lecha', 'poznan'], ['lecha', 'poznan'], ['os', 'lecha'], ['lecha']]);
+  assert.deepEqual(queryVariants(['ul']), [['ul']]);
+  assert.deepEqual(queryVariants(['ul', 'poznan']), [['ul', 'poznan'], ['poznan'], ['ul']]);
+  assert.deepEqual(queryVariants(['poznan']), [['poznan']]);
+  assert.deepEqual(queryVariants([]), []);
+});
+test('szukanie: ulica z liczbami w nazwie – z numerem na końcu widać wiersz ulicy i adresy', () => {
+  assert.deepEqual(q4('28 czerwca 1956 r 1'), ['28 Czerwca 1956 r.', '28 Czerwca 1956 r. 1', '28 Czerwca 1956 r. 100']);
 });
 test('każdy adres z fikstur, wpisany w całości, znajduje sam siebie', () => {
-  for (const [index, points] of [[idx, PTS], [idx2, PTS2], [idx3, PTS3]]) {
+  for (const [index, points] of [[idx, PTS], [idx2, PTS2], [idx3, PTS3], [idx4, PTS4]]) {
     for (const { street, hn } of points.filter((p) => p.street)) {
       const label = `${street} ${hn}`;
-      assert.equal(searchAddr(index, normalize(label).split(' '))[0].label, label);
+      assert.equal(searchAddr(index, normalize(label).split(' ')).find((h) => h.kind === 'addr').label, label); // nad nim najwyżej wiersze ulic
     }
   }
 });
