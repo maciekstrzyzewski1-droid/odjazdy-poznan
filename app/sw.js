@@ -1,5 +1,5 @@
 // Service worker: aplikacja działa bez internetu (sam rozkład), dane na żywo zawsze z sieci.
-const SHELL = 'odjazdy-shell-v11';
+const SHELL = 'odjazdy-shell-v12';
 const DATA = 'odjazdy-data-v1';
 const SHELL_FILES = [
   './', 'index.html', 'style.css', 'app.js', 'engine.js', 'util.js', 'state.js', 'rows.js', 'addr.js', 'search.js', 'search-ui.js', 'pins.js', 'gps.js', 'map-view.js', 'config.js', 'manifest.webmanifest',
@@ -8,8 +8,19 @@ const SHELL_FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    await (await caches.open(SHELL)).addAll(SHELL_FILES);
+    await precacheTimetable();
+    await self.skipWaiting();
+  })());
 });
+// Przy pierwszym wejściu strona pobiera rozkład, zanim service worker zacznie działać, więc zapisujemy go tutaj –
+// inaczej aplikacja otwarta tylko raz nie miałaby rozkładu bez internetu. Błąd nie blokuje instalacji.
+async function precacheTimetable() {
+  try {
+    await metaFirst(new Request(new URL('data/meta.json', self.location.href).href));
+  } catch { /* brak sieci – rozkład zapisze się przy następnym wejściu */ }
+}
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     for (const k of await caches.keys()) if (![SHELL, DATA].includes(k)) await caches.delete(k);
