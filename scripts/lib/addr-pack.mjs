@@ -2,6 +2,8 @@
 import { decodeAddr } from '../../app/addr.js';
 
 const LAT0 = 52.25, LON0 = 16.70, UNIT = 1e5;
+const MAX_STREET_CHARS = 100, MAX_NUMBER_CHARS = 20;
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
 const BOX = { latMin: 52.25, latMax: 52.55, lonMin: 16.70, lonMax: 17.10 };
 // jeden collator na cały przebieg (localeCompare z opcjami tworzy go przy każdym porównaniu); ta sama kolejność
 const PL = new Intl.Collator('pl').compare;
@@ -72,6 +74,7 @@ export function validateAddr(file, { min = 50000, max = 90000 } = {}) {
   const errors = [];
   if (file.v !== 1) errors.push(`Nieobsługiwana wersja pliku: ${file.v}`);
   if (!(file.count >= min && file.count <= max)) errors.push(`Liczba adresów ${file.count} poza zakresem ${min}–${max}`);
+  errors.push(...sizeErrors(file));
   const broken = countBrokenTriples(file);
   if (broken) {
     errors.push(`${broken} wpisów z niepoprawnym numerem lub współrzędną (null/NaN po zapisie JSON)`);
@@ -100,6 +103,18 @@ function shapeErrors(file) {
   const partial = pts.filter((flat) => flat.length % 3 !== 0).length;
   if (partial) return [`${partial} list punktów z niepełną trójką [numer, dLat, dLon]`];
   return [];
+}
+
+// długie nazwy i numery albo zbyt duży plik to znak zepsutych (lub podstawionych) danych
+function sizeErrors(file) {
+  const errors = [];
+  const streets = file.streets.filter((s) => s.length > MAX_STREET_CHARS).length;
+  if (streets) errors.push(`${streets} nazw ulic dłuższych niż ${MAX_STREET_CHARS} znaków`);
+  const numbers = file.pts.reduce((n, flat) => n + flat.filter((v, j) => j % 3 === 0 && v?.length > MAX_NUMBER_CHARS).length, 0);
+  if (numbers) errors.push(`${numbers} numerów dłuższych niż ${MAX_NUMBER_CHARS} znaków`);
+  const bytes = Buffer.byteLength(JSON.stringify(file));
+  if (bytes > MAX_FILE_BYTES) errors.push(`Plik adresów większy niż ${MAX_FILE_BYTES / 1048576} MB`);
+  return errors;
 }
 
 // trójki [numer, dLat, dLon]: numer to niepusty napis, różnice to liczby całkowite

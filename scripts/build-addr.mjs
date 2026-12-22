@@ -17,7 +17,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { prgUrl, parsePrgPage } from './lib/prg.mjs';
+import { prgUrl, parsePrgPage, readPage } from './lib/prg.mjs';
+import { safeText } from './lib/safe-text.mjs';
+import { writeAtomic } from './lib/write-atomic.mjs';
 import { packAddr, validateAddr, countSkipped } from './lib/addr-pack.mjs';
 import { RETRY_DELAYS_MS, withRetry, httpError, shouldRetryHttp } from './lib/retry.mjs';
 import { decodeAddr, searchAddr } from '../app/addr.js';
@@ -51,7 +53,7 @@ function fetchPage(startIndex, { fetchImpl, deadline, now, sleep, log }) {
     const signal = AbortSignal.timeout(Math.max(0, Math.min(TIMEOUT_MS, deadline - now())));
     const res = await fetchImpl(url, { signal });
     if (!res.ok) throw httpError(res.status, url);
-    return parsePrgPage(await res.text());
+    return parsePrgPage(await readPage(res));
   }, { delays: RETRY_DELAYS_MS, label: `strona od ${startIndex}`, shouldRetry: shouldRetryHttp, deadline, now, sleep, log });
 }
 
@@ -90,7 +92,7 @@ export function checkAddr(file) {
   const errors = validateAddr(file);
   if (errors.length) return errors;
   const first = searchAddr(decodeAddr(file), ['polwiejska'])[0];
-  return first?.name === 'Półwiejska' ? [] : [`„polwiejska” nie znajduje ulicy Półwiejska (pierwszy wynik: ${first?.name ?? 'brak'})`];
+  return first?.name === 'Półwiejska' ? [] : [`„polwiejska” nie znajduje ulicy Półwiejska (pierwszy wynik: ${safeText(first?.name ?? 'brak')})`];
 }
 
 async function buildFresh(fetchAll, now, log) {
@@ -115,7 +117,7 @@ function readCache(cachePath, log) {
     if (!errors.length) return file;
     log.warn(`Kopia ${cachePath} odrzucona: ${errors.join('; ')}`);
   } catch (e) {
-    log.warn(`Kopia ${cachePath} nieczytelna: ${e.message}`);
+    log.warn(`Kopia ${cachePath} nieczytelna: ${safeText(e.message)}`);
   }
   return null;
 }
@@ -124,10 +126,10 @@ function readCache(cachePath, log) {
 function writeCache(cachePath, file, log) {
   try {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    fs.writeFileSync(cachePath, JSON.stringify(file));
+    writeAtomic(cachePath, JSON.stringify(file));
     return true;
   } catch (e) {
-    log.warn(`Nie zapisano kopii ${cachePath}: ${e.message}`);
+    log.warn(`Nie zapisano kopii ${cachePath}: ${safeText(e.message)}`);
     return false;
   }
 }
@@ -150,7 +152,7 @@ export async function obtainAddr({ cachePath, maxAgeDays }, { fetchAll = fetchAl
   try {
     built = await buildFresh(fetchAll, now, log);
   } catch (e) {
-    log.warn(`Nie udało się zbudować adresów: ${e.message}`);
+    log.warn(`Nie udało się zbudować adresów: ${safeText(e.message)}`);
     if (cached) log.log(`::warning::Adresy z ostatniej dobrej kopii (zbudowane ${cached.built}) – PRG niedostępny lub dane odrzucone`);
     return { file: cached, fresh: false };
   }
@@ -167,7 +169,7 @@ function publish(file, outDir, metaPath, log) {
   fs.writeFileSync(path.join(outDir, name), json);
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
   const next = { ...meta, files: { ...meta.files, addr: name }, addr: { count: file.count, built: file.built } };
-  fs.writeFileSync(metaPath, JSON.stringify(next, null, 2));
+  writeAtomic(metaPath, JSON.stringify(next, null, 2));
   log.log(`\nGotowe: ${file.count} adresów, ${file.streets.length} ulic`);
   log.log(`  ${name}: ${mb(Buffer.byteLength(json))} MB (gzip ${mb(gzipSync(json, { level: 9 }).length)} MB)`);
   return name;
@@ -196,5 +198,5 @@ export async function run(opt, deps = {}) {
 
 // uruchomione jako skrypt (a nie zaimportowane przez testy)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  run(parseArgs(process.argv.slice(2))).catch((e) => { console.error('BŁĄD:', e.message); process.exit(1); });
+  run(parseArgs(process.argv.slice(2))).catch((e) => { console.error('BŁĄD:', safeText(e.message)); process.exit(1); });
 }

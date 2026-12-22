@@ -1,4 +1,5 @@
 // Ponawianie pobrań w skryptach budujących dane: chwilowa awaria sieci nie zatrzymuje odświeżenia.
+import { safeText } from './safe-text.mjs';
 
 /** Czekania między próbami (ms), wspólne dla obu skryptów; build-data dokłada do nich jedno dłuższe. */
 export const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
@@ -52,7 +53,7 @@ export async function withRetry(fn, {
       return await fn();
     } catch (e) {
       const wait = delays[attempt];
-      const message = `${label}: ${reasonOf(e)}`;
+      const message = `${label}: ${safeText(reasonOf(e))}`;
       if (wait === undefined || !shouldRetry(e)) throw new Error(message);
       if (now() + wait >= deadline) throw new Error(`${message} (łączny limit czasu)`);
       log.warn(`  ${message} – ponawiam za ${wait / 1000} s`);

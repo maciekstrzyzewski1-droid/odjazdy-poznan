@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { readZip } from './lib/zip.mjs';
 import { parseCsv, indexer, timeToSecs } from './lib/csv.mjs';
 import { RETRY_DELAYS_MS, withRetry, httpError, shouldRetryHttp } from './lib/retry.mjs';
+import { safeText } from './lib/safe-text.mjs';
 
 const ZTM_URL = process.env.ZTM_URL_OVERRIDE || 'https://www.ztm.poznan.pl';
 const LIST_URL = `${ZTM_URL}/otwarte-dane/gtfsfiles/`;
@@ -147,7 +148,7 @@ export async function obtainFeeds(deps = {}) {
     log.log(`Lista plików ZTM: ${feeds.length} pozycji, najnowszy ${feeds[0].name}`);
     return feeds;
   } catch (e) {
-    log.warn(`UWAGA: nie udało się pobrać listy plików (${e.message}) – biorę najnowszy plik.`);
+    log.warn(`UWAGA: nie udało się pobrać listy plików (${safeText(e.message)}) – biorę najnowszy plik.`);
   }
   const { buf, headers } = await fetchBuf(FILE_URL, 'najnowszy plik', assertZip, deps);
   const m = FEED_NAME_RE.exec(headers.get('content-disposition') || '');
@@ -470,5 +471,5 @@ async function main(opt) {
 
 // uruchomione jako skrypt (a nie zaimportowane przez testy)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(parseArgs(process.argv.slice(2))).catch((e) => { console.error('BŁĄD:', e.message); process.exit(1); });
+  main(parseArgs(process.argv.slice(2))).catch((e) => { console.error('BŁĄD:', safeText(e.message)); process.exit(1); });
 }
