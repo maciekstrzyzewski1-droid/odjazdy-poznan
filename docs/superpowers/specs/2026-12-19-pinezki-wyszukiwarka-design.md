@@ -1,6 +1,6 @@
 # Pinezki, wyszukiwarka z pamięcią i adresy Poznania – projekt
 
-Stan: **zaimplementowane na gałęzi feat/pinezki, czeka na publikację** (projekt zatwierdzony przez Maćka 19.12.2026:
+Stan: **wdrożone 22.12.2026** (projekt zatwierdzony przez Maćka 19.12.2026:
 „Pasuje, ruszaj”). Zmiana względem projektu: ulica wybrana bez numeru wpisuje nazwę ulicy do pola i czeka na numer.
 Kontynuacja `2026-12-01-pieszo-design.md`
 (wiersz „Pieszo”) i pierwszy krok pomysłu „Mapa dojazdu” z `2026-12-07-pomysly-mapa-dojazdu.md`.
