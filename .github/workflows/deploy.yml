@@ -27,7 +27,7 @@ jobs:
       - name: Pobierz i przetwórz rozkład
         run: node scripts/build-data.mjs
       # Adresy nigdy nie zatrzymują publikacji rozkładu: wszystkie trzy kroki mają continue-on-error,
-      # a build-addr bez żadnej dobrej kopii kończy się ostrzeżeniem i publikacją bez adresów.
+      # a build-addr przy awarii PRG bierze ostatnią dobrą kopię albo zapas z repozytorium (scripts/seed/addr.json).
       # Pamięć: odczyt najnowszej kopii (klucz główny nigdy nie trafia, decyduje prefiks addr-), a zapis
       # tylko wtedy, gdy build-addr pobrał, sprawdził i zapisał nową kopię (fresh=true) – o wieku kopii
       # decyduje wyłącznie --max-age-days (7 dni), więc PRG pobieramy najwyżej raz w tygodniu.

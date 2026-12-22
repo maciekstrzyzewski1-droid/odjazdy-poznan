@@ -342,6 +342,40 @@ test('build-addr: błąd pobierania bez kopii → kończy się bez błędu (kod 
   assert.ok(box.lines.includes('::warning::Adresy niedostępne – publikacja bez adresów'));
   assert.equal(box.ghOutput(), 'fresh=false\n');
 });
+// zapas z repozytorium: serwer PRG bywa niedostępny z GitHub Actions, a pamięć Actions jest wtedy pusta
+function withSeed(box, seedFile) {
+  const seed = path.join(path.dirname(box.opt.out), 'zapas.json');
+  fs.writeFileSync(seed, JSON.stringify(seedFile));
+  return { ...box.opt, seed };
+}
+test('build-addr: błąd pobierania bez kopii w pamięci → zapas z repozytorium, fresh=false', async (t) => {
+  const box = sandbox(t);
+  const res = await run(withSeed(box, BIG), box.deps(failingFetch));
+  assert.equal(res.fresh, false);
+  assert.equal(box.meta().files.addr, res.published);
+  assert.equal(box.meta().addr.built, daysAgo(30));
+  assert.ok(box.lines.some((l) => l.startsWith('::warning::Adresy z zapasu w repozytorium')));
+  assert.equal(fs.existsSync(path.join(box.opt.cache, 'addr.json')), false); // zapas nie udaje świeżej kopii
+  assert.equal(box.ghOutput(), 'fresh=false\n');
+});
+test('build-addr: zapas nie wyprzedza ani pobrania, ani kopii z pamięci', async (t) => {
+  const fetched = sandbox(t);
+  await run(withSeed(fetched, BIG), fetched.deps(async () => BIG_POINTS));
+  assert.equal(fetched.meta().addr.built, daysAgo(0));
+  const cached = sandbox(t, { ...BIG, built: daysAgo(12) });
+  await run(withSeed(cached, BIG), cached.deps(failingFetch));
+  assert.equal(cached.meta().addr.built, daysAgo(12));
+});
+test('build-addr: uszkodzony albo brakujący zapas → publikacja bez adresów, bez błędu', async (t) => {
+  const bad = sandbox(t);
+  assert.equal((await run(withSeed(bad, packAddr(NO_POLWIEJSKA, daysAgo(1))), bad.deps(failingFetch))).published, null);
+  const none = sandbox(t);
+  assert.equal((await run({ ...none.opt, seed: path.join(none.opt.out, 'nie-ma.json') }, none.deps(failingFetch))).published, null);
+});
+test('zapas adresów w repozytorium przechodzi tę samą kontrolę co świeże pobranie', () => {
+  const seed = JSON.parse(fs.readFileSync(new URL('../scripts/seed/addr.json', import.meta.url), 'utf8'));
+  assert.deepEqual(checkAddr(seed), []);
+});
 test('build-addr: pobrane dane odrzucone przez kontrolę → stara kopia, fresh=false', async (t) => {
   for (const [name, points] of [['za mało adresów', PTS], ['bez Półwiejskiej', NO_POLWIEJSKA]]) {
     const box = sandbox(t, { ...BIG, built: daysAgo(8) });

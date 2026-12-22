@@ -2,11 +2,13 @@
 // Buduje plik adresów Poznania (PRG GUGiK) dla wyszukiwarki w app/ i dopisuje go do meta.json.
 //
 // Użycie (zawsze po scripts/build-data.mjs – ten zapisuje meta.json od nowa, bez adresów):
-//   node scripts/build-addr.mjs [--out app/data] [--cache .cache/addr] [--max-age-days 7]
+//   node scripts/build-addr.mjs [--out app/data] [--cache .cache/addr] [--max-age-days 7] [--seed scripts/seed/addr.json]
 //
 // Kopia w <cache>/addr.json młodsza niż --max-age-days → bez pobierania. Inaczej pobiera wszystkie strony z WFS GUGiK.
-// Błąd pobierania lub kontroli danych → ostatnia dobra kopia w dowolnym wieku; bez kopii ostrzeżenie, kod 0
-// i meta.json bez adresów – rozkład publikuje się dalej. PRG_URL_OVERRIDE=<adres> podmienia adres usługi (próba odporności).
+// Błąd pobierania lub kontroli danych → ostatnia dobra kopia w dowolnym wieku, a bez niej zapas z repozytorium (--seed;
+// serwer PRG bywa niedostępny z GitHub Actions). Bez obu ostrzeżenie, kod 0 i meta.json bez adresów – rozkład publikuje się dalej.
+// Zapas odświeża się ręcznie: skopiuj .cache/addr/addr.json po udanym pobraniu.
+// PRG_URL_OVERRIDE=<adres> podmienia adres usługi (próba odporności).
 // W GitHub Actions dopisuje do $GITHUB_OUTPUT fresh=true (nowa kopia pobrana, sprawdzona i zapisana – do zapisania
 // w pamięci Actions) albo fresh=false.
 // Strona jest ponawiana po 5 s / 15 s / 45 s (HTTP 4xx poza 408 i 429 – bez ponowień); całe pobieranie ma limit 15 minut,
@@ -34,8 +36,8 @@ const mb = (bytes) => (bytes / 1048576).toFixed(2);
 const secondsSince = (t0, now) => ((now() - t0) / 1000).toFixed(0);
 
 function parseArgs(args) {
-  const opt = { out: 'app/data', cache: '.cache/addr', maxAgeDays: 7 };
-  const names = { '--out': 'out', '--cache': 'cache', '--max-age-days': 'maxAgeDays' };
+  const opt = { out: 'app/data', cache: '.cache/addr', maxAgeDays: 7, seed: 'scripts/seed/addr.json' };
+  const names = { '--out': 'out', '--cache': 'cache', '--max-age-days': 'maxAgeDays', '--seed': 'seed' };
   for (let i = 0; i < args.length; i += 2) {
     const key = Object.hasOwn(names, args[i]) ? names[args[i]] : null;
     if (!key || args[i + 1] === undefined) { console.error(`Nieznany argument lub brak wartości: ${args[i]}`); process.exit(2); }
@@ -135,13 +137,13 @@ function writeCache(cachePath, file, log) {
 }
 
 /**
- * Plik adresów do publikacji: świeża kopia z pamięci, nowo pobrany albo ostatnia dobra kopia.
- * @param {{cachePath: string, maxAgeDays: number}} opt
+ * Plik adresów do publikacji: świeża kopia z pamięci, nowo pobrany, ostatnia dobra kopia albo zapas z repozytorium.
+ * @param {{cachePath: string, maxAgeDays: number, seedPath?: string}} opt
  * @param {{fetchAll?: () => Promise<object[]>, now?: () => number, log?: {log: Function, warn: Function}}} [deps]
  *   pobieranie wszystkich punktów, zegar i log (testy podmieniają sieć, czas i wyjście)
  * @returns {Promise<{file: ?object, fresh: boolean}>} file null = brak adresów; fresh – nowo pobrany i zapisany w pamięci
  */
-export async function obtainAddr({ cachePath, maxAgeDays }, { fetchAll = fetchAllPoints, now = Date.now, log = console } = {}) {
+export async function obtainAddr({ cachePath, maxAgeDays, seedPath }, { fetchAll = fetchAllPoints, now = Date.now, log = console } = {}) {
   const cached = readCache(cachePath, log);
   const ageDays = cached ? (now() - Date.parse(cached.built)) / DAY_MS : Infinity;
   if (ageDays < maxAgeDays) {
@@ -153,8 +155,9 @@ export async function obtainAddr({ cachePath, maxAgeDays }, { fetchAll = fetchAl
     built = await buildFresh(fetchAll, now, log);
   } catch (e) {
     log.warn(`Nie udało się zbudować adresów: ${safeText(e.message)}`);
-    if (cached) log.log(`::warning::Adresy z ostatniej dobrej kopii (zbudowane ${cached.built}) – PRG niedostępny lub dane odrzucone`);
-    return { file: cached, fresh: false };
+    const file = cached || (seedPath ? readCache(seedPath, log) : null);
+    if (file) log.log(`::warning::Adresy ${cached ? 'z ostatniej dobrej kopii' : 'z zapasu w repozytorium'} (zbudowane ${file.built}) – PRG niedostępny lub dane odrzucone`);
+    return { file, fresh: false };
   }
   return { file: built, fresh: writeCache(cachePath, built, log) };
 }
@@ -178,7 +181,7 @@ function publish(file, outDir, metaPath, log) {
 /**
  * Cały przebieg bez wychodzenia z procesu: plik adresów → <out>/addr-<hash>.json + meta.json; fresh=… do $GITHUB_OUTPUT.
  * Kończy się bez wyjątku także wtedy, gdy adresów nie ma (meta.json zostaje bez zmian) – CLI wychodzi wtedy z kodem 0.
- * @param {{out: string, cache: string, maxAgeDays: number}} opt
+ * @param {{out: string, cache: string, maxAgeDays: number, seed?: string}} opt
  * @param {{fetchAll?: Function, now?: () => number, log?: {log: Function, warn: Function}, githubOutput?: string}} [deps]
  *   jak w obtainAddr, plus plik wyjść kroku Actions (domyślnie $GITHUB_OUTPUT; brak = nic nie zapisuje)
  * @returns {Promise<{published: ?string, fresh: boolean}>} nazwa opublikowanego pliku albo null
@@ -187,7 +190,7 @@ export async function run(opt, deps = {}) {
   const { log = console, githubOutput = process.env.GITHUB_OUTPUT } = deps;
   const metaPath = path.join(opt.out, 'meta.json');
   if (!fs.existsSync(metaPath)) throw new Error(`brak ${metaPath} – najpierw uruchom scripts/build-data.mjs`);
-  const { file, fresh } = await obtainAddr({ cachePath: path.join(opt.cache, 'addr.json'), maxAgeDays: opt.maxAgeDays }, deps);
+  const { file, fresh } = await obtainAddr({ cachePath: path.join(opt.cache, 'addr.json'), maxAgeDays: opt.maxAgeDays, seedPath: opt.seed }, deps);
   if (githubOutput) fs.appendFileSync(githubOutput, `fresh=${fresh}\n`);
   if (!file) {
     log.log(NO_ADDR_WARNING);

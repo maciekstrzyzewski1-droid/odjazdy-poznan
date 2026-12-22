@@ -82,7 +82,8 @@ Testy: `node --test "tests/*.test.mjs"`.
    pobiera rozkład i adresy, uruchamia testy i publikuje `app/` pod `https://<login>.github.io/<repo>/`.
    Adresy z PRG są pobierane najwyżej raz w tygodniu (między uruchomieniami trzyma je pamięć GitHub Actions).
    Krok z adresami nigdy nie zatrzymuje publikacji rozkładu: przy błędzie idzie ostatnia dobra kopia,
-   a gdy jej nie ma – aplikacja bez adresów.
+   a gdy jej nie ma – zapas z repozytorium (`scripts/seed/addr.json`, stan z 20.12.2026). Serwer PRG bywa
+   niedostępny z GitHub Actions; zapas odświeżysz, kopiując `.cache/addr/addr.json` po `node scripts/build-addr.mjs --max-age-days 0`.
 3. **Dane na żywo (opcjonalnie)**: wdroż `worker/` na Cloudflare Workers (darmowy plan wystarczy z ogromnym zapasem):
    `npx wrangler deploy` w katalogu `worker/` (w `wrangler.toml` ustaw `ALLOWED_ORIGINS` na adres strony).
    Worker przekazuje tylko trzy stałe pliki ZTM i trzyma je w pamięci przez 10 s (Cache API nie działa na `*.workers.dev`).
